@@ -49,7 +49,11 @@ def test_a_start_menu_entry_runs_the_launcher():
     menu = [d for d in pkg.findall(f"{W}StandardDirectory") if d.get("Id") == "ProgramMenuFolder"]
     assert len(menu) == 1
     (comp,) = menu[0].findall(f"{W}Component")
-    (link,) = comp.findall(f"{W}Shortcut")
+    links = {entry.get("Name"): entry for entry in comp.findall(f"{W}Shortcut")}
+    assert set(links) == {"Freefall", "Freefall PT"}
+    assert links["Freefall PT"].get("Target") == "[INSTALLFOLDER]Freefall-PT.exe"
+    assert links["Freefall PT"].get("WorkingDirectory") == "INSTALLFOLDER"
+    link = links["Freefall"]
     assert link.get("Name") == "Freefall" and link.get("Target") == "[INSTALLFOLDER]freefall.cmd"
     assert link.get("WorkingDirectory") == "INSTALLFOLDER"
     key = comp.find(f"{W}RegistryValue")

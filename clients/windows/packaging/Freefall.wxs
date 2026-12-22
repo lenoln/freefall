@@ -48,6 +48,11 @@
          key path under HKCU (ICE43), as in WiX's own Start menu example. -->
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuEntry" Guid="3F6C1B7A-9D2E-4E51-A8C4-6B0F2D9E7C13">
+        <Shortcut Id="FreefallPortuguese"
+                  Name="Freefall PT"
+                  Description="Assistente de tela em português"
+                  Target="[INSTALLFOLDER]Freefall-PT.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
         <Shortcut Id="FreefallStart"
                   Name="Freefall"
                   Description="Start the Freefall brain and give it tasks"

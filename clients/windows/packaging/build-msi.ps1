@@ -253,6 +253,12 @@ $LicenseRtf = Join-Path $Out "license.rtf"
 $Body = $LicenseText.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}') -replace "`r?`n", "\par`r`n"
 [IO.File]::WriteAllText($LicenseRtf, "{\rtf1\ansi\deff0{\fonttbl{\f0 Tahoma;}}\f0\fs16 " + $Body + "}", [Text.Encoding]::ASCII)
 
+# Compile the optional Portuguese desktop entry with the Windows .NET Framework.
+$Compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$Gui = Join-Path $Stage 'Freefall-PT.exe'
+& $Compiler /nologo /noconfig /codepage:65001 /target:winexe /platform:x64 /optimize+ /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll "/out:$Gui" (Join-Path $Root 'clients\windows\gui\Freefall.cs')
+if ($LASTEXITCODE -ne 0) { throw "Freefall PT compilation failed" }
+
 # Nothing in the package may name the checkout or the stage folder: fail the
 # build if any file does. The cargo home (the build user's profile) is checked
 # in the files we build ourselves: the client, the brain's own package, its

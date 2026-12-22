@@ -105,6 +105,11 @@ try {
 $Launcher = [IO.File]::ReadAllText((Join-Path $InstallDir "freefall.cmd"))
 if ($Launcher -match "[^\r]`n") { throw "freefall.cmd was installed with LF-only line ends" }
 
+$GuiShortcut = Join-Path (Split-Path $Shortcut) 'Freefall PT.lnk'
+$GuiPath = Join-Path $InstallDir 'Freefall-PT.exe'
+if (!(Test-Path $GuiShortcut) -or !(Test-Path $GuiPath)) { throw "Freefall PT is missing" }
+$GuiLink = (New-Object -ComObject WScript.Shell).CreateShortcut($GuiShortcut)
+if ($GuiLink.TargetPath -ne $GuiPath) { throw "incorrect Freefall PT shortcut" }
 if (-not (Test-Path -LiteralPath $Shortcut)) { throw "no Start menu entry at $Shortcut" }
 $Link = (New-Object -ComObject WScript.Shell).CreateShortcut($Shortcut)
 $Want = Join-Path $InstallDir "freefall.cmd"
@@ -118,6 +123,7 @@ if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
 Write-Host "uninstall"
 Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")
 if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
+if (Test-Path $GuiShortcut) { throw "Freefall PT shortcut remains after uninstall" }
 if (Test-Path -LiteralPath $Shortcut) { throw "the Start menu entry is still there after uninstall" }
 if (Test-Path -LiteralPath $InstallDir) { throw "$InstallDir is still there after uninstall" }
 if ((Get-MachinePathEntries) -contains $BinDir) { throw "machine PATH still has $BinDir after uninstall" }

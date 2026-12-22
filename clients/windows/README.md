@@ -265,3 +265,25 @@ on every pull request, with Python 3.13 as the host.
 ```
 pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 ```
+
+## Freefall PT (Windows x64)
+
+Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
+instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
+Feche o cliente original e a janela Freefall brain antes de começar.
+
+1. Deixe visível apenas o conteúdo que deseja analisar. A tela inteira e o texto
+   dos aplicativos podem ser enviados ao provedor configurado, com cobrança.
+2. Escreva a tarefa, marque a autorização e clique em **Analisar tela**.
+   A janela minimiza durante a análise e volta ao final com a resposta.
+3. Para interromper, pressione Esc duas vezes ou restaure a janela e clique em
+   **Parar**. A janela também encerra a tarefa ao fechar.
+
+O cliente usa o modo de simulação. A interface usa o provedor e as variáveis
+de ambiente do Freefall e não grava um histórico próprio. Quando um destinatário
+ainda não foi autorizado, use o atalho original **Freefall** para conferir os
+destinatários e consentir no terminal. Feche as duas janelas antes de voltar.
+O botão de autorização da interface não substitui a autorização do cliente.
+
+The Windows MSI build compiles gui/Freefall.cs with the .NET Framework compiler.
+Smoke.cs is test-only and runs a fake subprocess without capturing a desktop.
