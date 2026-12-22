@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 internal sealed partial class Freefall : Form
 {
-    readonly TextBox task = new TextBox(), reply = new TextBox();
+    readonly TextBox task = new TextBox();
     readonly Button send = new Button(), stop = new Button();
     readonly CheckBox consent = new CheckBox();
     readonly Label state = new Label();
@@ -39,62 +39,15 @@ internal sealed partial class Freefall : Form
     readonly Button reset = new Button();
     readonly CheckBox screen = new CheckBox();
     readonly List<Message> history = new List<Message>();
-    const string Welcome = "Como posso ajudar?\r\n\r\nEscreva uma pergunta ou marque Analisar tela para descrever o que está aberto.";
+    const string Welcome = "Como posso ajudar?\n\nEscreva uma pergunta ou marque Analisar tela para descrever o que está aberto.";
 
-    public Freefall()
+    public Freefall() : this(Path.Combine(Environment.GetFolderPath(
+        Environment.SpecialFolder.LocalApplicationData), "FreefallPT", "Conversas")) {}
+
+    Freefall(string directory)
     {
-        Text = "Freefall PT 1.5 • Conversa";
-        StartPosition = FormStartPosition.CenterScreen;
-        Font = new Font("Segoe UI", 10);
-        AutoScaleDimensions = new SizeF(96, 96);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(660, 600);
-        MinimumSize = Size;
-        BackColor = Color.FromArgb(245, 248, 251);
-        ForeColor = Color.FromArgb(26, 42, 65);
-        var title = new Label { Font = new Font("Segoe UI", 19, FontStyle.Bold) };
-        Place(title, "Freefall", 22, 12, 145, 42);
-        state.ForeColor = Color.FromArgb(0, 104, 98);
-        Place(state, "Só texto  •  OpenRouter", 168, 24, 310, 30);
-        Place(reset, "Nova conversa", 486, 14, 152, 38);
-        reset.Anchor = AnchorStyles.Right | AnchorStyles.Top;
-        task.Multiline = reply.Multiline = true;
-        task.ScrollBars = reply.ScrollBars = ScrollBars.Vertical;
-        task.MaxLength = 4000;
-        task.AccessibleName = "Mensagem";
-        reply.ReadOnly = true;
-        reply.AccessibleName = "Conversa";
-        reply.BackColor = Color.White;
-        Place(reply, Welcome, 22, 66, 616, 276);
-        reply.Anchor |= AnchorStyles.Right | AnchorStyles.Bottom;
-        Place(screen, "Analisar tela", 22, 352, 150, 30);
-        var tip = new Label { TextAlign = ContentAlignment.MiddleRight };
-        Place(tip, "Ctrl + Enter para enviar", 186, 352, 452, 30);
-        Place(task, "", 22, 390, 616, 78);
-        Place(consent, "Autorizo o envio da tela inteira, da tarefa e do texto dos aplicativos ao provedor configurado nesta execução. Pode haver cobrança.", 22, 474, 616, 62);
-        var notice = new Label { TextAlign = ContentAlignment.MiddleLeft };
-        Place(notice, "O OpenRouter recebe sua mensagem e até 6 trocas anteriores, incluindo descrições da tela. Pode haver cobrança.", 22, 474, 616, 62);
-        Place(send, "Enviar", 464, 544, 174, 40);
-        send.FlatStyle = FlatStyle.Flat;
-        send.BackColor = Color.FromArgb(0, 104, 98);
-        send.ForeColor = Color.White;
-        Place(stop, "Parar", 340, 544, 112, 40);
-        var privacy = new Label();
-        Place(privacy, "Histórico local até fechar a janela", 22, 554, 310, 30);
-        foreach (Control c in new Control[] { task, consent, notice, tip })
-            c.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-        screen.Anchor = privacy.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-        send.Anchor = stop.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
-        consent.Visible = false;
-        screen.CheckedChanged += delegate {
-            consent.Checked = false;
-            consent.Visible = screen.Checked;
-            notice.Visible = !screen.Checked;
-            tip.Text = screen.Checked ? "Simulação  •  Esc duas vezes para parar" : "Ctrl + Enter para enviar";
-            state.Text = screen.Checked ? "Tela inteira  •  Simulação" : "Só texto  •  OpenRouter";
-            send.Text = screen.Checked ? "Analisar tela" : "Enviar";
-            UpdateButtons();
-        };
+        folder = directory;
+        LayoutChat();
         consent.CheckedChanged += delegate { UpdateButtons(); };
         task.TextChanged += delegate { consent.Checked = false; UpdateButtons(); };
         task.KeyDown += delegate(object sender, KeyEventArgs e) {
@@ -110,22 +63,14 @@ internal sealed partial class Freefall : Form
         ActiveControl = task;
     }
 
-    void ClearChat()
-    {
-        history.Clear();
-        reply.ClearUndo();
-        task.Clear();
-        task.ClearUndo();
-        reply.Text = Welcome;
-        screen.Checked = consent.Checked = false;
-        task.Focus();
-    }
-
     void UpdateButtons()
     {
         bool idle = active == null;
         send.Enabled = idle && (!screen.Checked || consent.Checked) && task.Text.Trim().Length > 0;
         stop.Enabled = !idle && !cancelled;
+        save.Enabled = idle && turns.Count == 0;
+        remove.Enabled = idle && file != null;
+        chats.Enabled = idle;
         reset.Enabled = screen.Enabled = task.Enabled = consent.Enabled = idle;
     }
 
@@ -251,17 +196,9 @@ sys.stdout.buffer.write(r.content)
 
     void Record(string question, string answer, bool success, bool captured)
     {
-        if (reply.Text == Welcome) reply.Clear();
-        reply.AppendText((reply.TextLength == 0 ? "" : "\r\n\r\n") +
-            (captured ? "VOCÊ  •  TELA" : "VOCÊ") + "\r\n" + question +
-            (success ? "\r\n\r\nFREEFALL\r\n" : "\r\n\r\nAVISO\r\n") +
-            answer.Replace("\r\n", "\n").Replace("\n", "\r\n"));
-        reply.SelectionStart = reply.TextLength;
-        reply.ScrollToCaret();
+        ShowTurn(new Turn { question = question, answer = answer, screen = captured }, success);
         if (success) {
-            history.Add(new Message("user", question));
-            history.Add(new Message("assistant", answer) { FromScreen = captured });
-            if (history.Count > 12) history.RemoveRange(0, 2);
+            if (save.Checked) SaveChat();
             task.Clear();
         }
         screen.Checked = false;

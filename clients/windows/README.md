@@ -272,7 +272,7 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
-### Conversa contínua na versão 1.5
+### Conversas na versão 2.0
 
 - **Só texto** é o modo inicial. Escreva e clique em **Enviar** ou use
   Ctrl + Enter. A interface envia a pergunta e até seis pares de perguntas
@@ -288,13 +288,24 @@ Feche o cliente original e a janela Freefall brain antes de começar.
   minimiza e volta ao modo de texto com a resposta.
 - **Parar** interrompe a execução local. Durante a captura, Esc duas vezes
   também interrompe. Dados já enviados podem ter gerado custos.
-- **Nova conversa** ou fechar a janela descarta o histórico local em memória.
+- **Salvar neste computador** começa marcado. Desmarque antes do primeiro
+  envio de uma nova conversa para mantê-la apenas na memória. Trocar de
+  conversa ou fechar a janela descarta a conversa temporária.
+- As conversas salvas ficam em `%LOCALAPPDATA%\FreefallPT\Conversas`.
+  A interface protege o texto com DPAPI da conta atual do Windows. Outros
+  programas executados pela mesma conta também podem descriptografá-lo.
+  O histórico inclui perguntas e respostas de tarefas bem-sucedidas,
+  inclusive descrições da tela. A interface não arquiva imagens.
+- Selecione uma conversa na lateral para continuar. **Nova conversa** abre uma
+  conversa vazia. **Excluir conversa** remove o arquivo local após confirmação.
   Isso não apaga dados que os provedores tenham recebido.
+- A interface formata títulos, negrito, itálico, marcadores e código nas
+  respostas. O código exibido não é executado.
 
 Quando um destinatário
 ainda não foi autorizado, use o atalho original **Freefall** para conferir os
 destinatários e consentir no terminal. Feche as duas janelas antes de voltar.
 O botão de autorização da interface não substitui a autorização do cliente.
 
-The Windows MSI build compiles gui/Freefall.cs with the .NET Framework compiler.
+The Windows MSI build compiles gui/Freefall.cs and gui/Conversation.cs with the .NET Framework compiler.
 Smoke.cs is test-only and runs a fake subprocess without capturing a desktop.

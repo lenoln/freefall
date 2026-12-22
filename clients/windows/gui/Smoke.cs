@@ -1,4 +1,4 @@
-// Compile with Freefall.cs and /main:Smoke. The test acts as its own fake client.
+// Compile with Freefall.cs and Conversation.cs and /main:Smoke. The test acts as its own fake client.
 using System;
 using System.Runtime.Serialization.Json;
 using System.IO;
@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 internal sealed partial class Freefall
 {
-    internal Freefall(string fake) : this() { client = fake; }
+    internal Freefall(string fake, string directory) : this(directory) { client = fake; }
 
     internal async Task Check()
     {
@@ -34,6 +34,26 @@ internal sealed partial class Freefall
         await Analyze();
         if (!reply.Text.Contains("Olá!") || screen.Checked || history.Count != 2 || send.Enabled)
             throw new Exception("Unexpected response " + reply.Text);
+        Record("Segunda pergunta", "## Título\n**Destaque** e *itálico*\n- Item\n`arquivo`", true, false);
+        if (reply.Text.Contains("**") || !reply.Text.Contains("•  Item") || !reply.Text.Contains("Destaque"))
+            throw new Exception("Markdown");
+        if (file == null || chats.Items.Count != 1 || ReadChat(file).Count != 2 ||
+            Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains("Destaque"))
+            throw new Exception("Encrypted history");
+        using (var reopened = new Freefall(folder)) {
+            if (reopened.chats.Items.Count != 1) throw new Exception("History list");
+            reopened.chats.SelectedIndex = 0;
+            if (reopened.history.Count != 4 || !reopened.history[1].FromScreen ||
+                reopened.history[3].FromScreen || !reopened.reply.Text.Contains("Destaque") ||
+                reopened.consent.Checked || reopened.screen.Checked) throw new Exception("Restore");
+            reopened.DeleteChat();
+            if (reopened.chats.Items.Count != 0 || File.Exists(file)) throw new Exception("Deletion");
+        }
+        ClearChat();
+        LoadList();
+        save.Checked = false;
+        Record(Smoke.Example, "Olá!", true, true);
+        if (file != null || Directory.GetFiles(folder).Length != 0) throw new Exception("Temporary chat");
         if (Answer("session x\r\nsay: Resposta em português.\r\n", "diagnóstico separado", 0) != "Resposta em português.")
             throw new Exception("Windows line endings");
         if (!Answer("say:   \r\n", "", 0).Contains("sem enviar")) throw new Exception("Empty reply");
@@ -68,7 +88,7 @@ internal sealed partial class Freefall
         Record("falha", "erro", false, false);
         if (history[0].content != "Pergunta 1") throw new Exception("Error in history");
         ClearChat();
-        if (history.Count != 0 || reply.Text != Welcome || task.TextLength != 0) throw new Exception("Reset");
+        if (history.Count != 0 || reply.Text.Replace("\r", "") != Welcome || task.TextLength != 0) throw new Exception("Reset");
         screen.Checked = true;
         task.Text = "wait";
         consent.Checked = true;
@@ -97,13 +117,15 @@ class Smoke
             return 0;
         }
         int result = 1;
-        var window = new Freefall(Application.ExecutablePath);
+        string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var window = new Freefall(Application.ExecutablePath, directory);
         window.Shown += async delegate {
             try { await window.Check(); result = 0; }
             catch (Exception ex) { Console.Error.WriteLine(ex); }
             finally { window.Close(); }
         };
         Application.Run(window);
+        if (Directory.Exists(directory)) Directory.Delete(directory, true);
         return result;
     }
 }
