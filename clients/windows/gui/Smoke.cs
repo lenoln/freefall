@@ -151,8 +151,41 @@ internal sealed partial class Freefall
         save.Checked = true;
     }
 
+    void CheckSettings()
+    {
+        if (WakeQuestion("Freefall, qual o preço?") != "qual o preço?" ||
+            WakeQuestion("Free Fall teste") != "teste" || WakeQuestion("oi") != "")
+            throw new Exception("Wake phrase");
+        foreach (string server in new[] { Ollama, Studio }) {
+            var localPrefs = new Preferences { Server = server, TextModel = "texto", Vision = "foto",
+                Gamer = true, Memory = "Use reais", Volume = 34, Rate = 2 };
+            WritePrefs(localPrefs);
+            using (var test = new Freefall(folder)) {
+                if (test.prefs.Server != server || !test.prefs.Local || test.HasLegacy ||
+                    test.prefs.Rate != 2 || test.prefs.Volume != 34) throw new Exception("Provider persistence");
+                test.screen.Checked = true;
+                if (test.SelectedMonitor() == null || test.consent.Text.Contains(Cloud))
+                    throw new Exception("Local capture path");
+                var body = (Payload)new DataContractJsonSerializer(typeof(Payload))
+                    .ReadObject(new MemoryStream(test.BuildBody("Conversa")));
+                var photo = (PhotoRequest)new DataContractJsonSerializer(typeof(PhotoRequest))
+                    .ReadObject(new MemoryStream(test.PhotoBody("Imagem", new byte[] { 1 })));
+                if (body.model != "texto" || photo.model != "foto" || body.server != server ||
+                    photo.server != server || body.port != (server == Ollama ? 11434 : 1234) ||
+                    !body.messages[0].content.Contains("Use reais") || !photo.style.Contains("gamer"))
+                    throw new Exception("Model routing");
+            }
+        }
+        File.WriteAllBytes(PrefFile, new byte[] { 0 });
+        using (var bad = new Freefall(folder)) {
+            if (bad.prefs.Valid() || bad.HasLegacy || bad.voiceMode.Enabled) throw new Exception("Cloud fallback");
+        }
+        File.Delete(PrefFile);
+    }
+
     internal async Task Check()
     {
+        CheckSettings();
         CheckAssistant();
         StartSession();
         await session.CheckSession((FakeVoice)speech);

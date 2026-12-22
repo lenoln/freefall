@@ -308,7 +308,7 @@ jobs:
           $smoke = Join-Path $env:RUNNER_TEMP 'Smoke.exe'
           $Speech = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\System.Speech.dll'
           if (!(Test-Path $Speech)) { $Speech = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Speech\v4.0_4.0.0.0__31bf3856ad364e35\System.Speech.dll' }
-          & $compiler /nologo /noconfig /codepage:65001 /platform:x64 /main:Smoke /reference:System.dll /reference:System.Core.dll "/reference:$Speech" /reference:System.Security.dll /reference:System.Runtime.Serialization.dll /reference:System.Xml.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll "/out:$smoke" clients/windows/gui/Freefall.cs clients/windows/gui/Conversation.cs clients/windows/gui/Assistant.cs clients/windows/gui/VoiceSession.cs clients/windows/gui/Smoke.cs
+          & $compiler /nologo /noconfig /codepage:65001 /platform:x64 /main:Smoke /reference:System.dll /reference:System.Core.dll "/reference:$Speech" /reference:System.Security.dll /reference:System.Runtime.Serialization.dll /reference:System.Xml.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll "/out:$smoke" clients/windows/gui/Freefall.cs clients/windows/gui/Conversation.cs clients/windows/gui/Assistant.cs clients/windows/gui/VoiceSession.cs clients/windows/gui/Settings.cs clients/windows/gui/Smoke.cs
           if ($LASTEXITCODE -ne 0) { throw "GUI test compilation failed" }
           & $smoke
           if ($LASTEXITCODE -ne 0) { throw "GUI smoke test failed" }

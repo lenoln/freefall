@@ -53,7 +53,7 @@ internal sealed partial class Freefall
         displays.Anchor |= AnchorStyles.Right;
         displays.SelectedIndexChanged += delegate {
             consent.Checked = false;
-            consent.Text = SelectedMonitor() == null ? DefaultConsent : MonitorConsent;
+            consent.Text = SelectedMonitor() == null ? DefaultConsent : MonitorConsent.Replace("OpenRouter", prefs.Server);
             send.Text = SelectedMonitor() == null ? "Analisar tela" : "Ver prévia";
         };
         screen.CheckedChanged += delegate {
@@ -62,7 +62,7 @@ internal sealed partial class Freefall
             if (screen.Checked) {
                 displays.BringToFront();
                 displays.Items.Clear();
-                displays.Items.Add("Freefall • tela principal (simulação)");
+                if (HasLegacy) displays.Items.Add("Freefall • tela principal (simulação)");
                 foreach (Screen s in Screen.AllScreens)
                     displays.Items.Add(new MonitorChoice(s.DeviceName, s.Primary));
                 displays.SelectedIndex = 0;
@@ -228,10 +228,21 @@ internal sealed partial class Freefall
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static ISpeech CreateSpeech() { return new SpeechService(); }
+    static string[] VoiceNames()
+    {
+        var names = new System.Collections.Generic.List<string>();
+        using (var reader = new SpeechSynthesizer())
+            foreach (var voice in reader.GetInstalledVoices())
+                if (voice.Enabled && voice.VoiceInfo.Culture.TwoLetterISOLanguageName == "pt") names.Add(voice.VoiceInfo.Name);
+        return names.ToArray();
+    }
+
+    ISpeech CreateSpeech() { return new SpeechService(prefs); }
 
     sealed class SpeechService : ISpeech
     {
+        readonly Preferences options;
+        public SpeechService(Preferences p) { options = p; }
         SpeechSynthesizer reader;
         SpeechRecognitionEngine engine;
 
@@ -249,7 +260,9 @@ internal sealed partial class Freefall
                 if (voice.VoiceInfo.Culture.Name == "pt-BR") break;
             }
             if (pick == null) throw new InvalidOperationException();
-            reader.SelectVoice(pick.VoiceInfo.Name);
+            reader.SelectVoice(String.IsNullOrEmpty(options.Voice) ? pick.VoiceInfo.Name : options.Voice);
+            reader.Rate = options.Rate;
+            reader.Volume = options.Volume;
             reader.SetOutputToDefaultAudioDevice();
             reader.SpeakCompleted += delegate {
                 ui.Post(delegate { if (reader == current) finished(); }, null);
@@ -309,7 +322,7 @@ internal sealed partial class Freefall
         public MonitorChoice(string name, bool main) { device = name; primary = main; }
         public override string ToString() {
             return "Foto • " + device.Replace(@"\\.\DISPLAY", "Monitor ") +
-                (primary ? " (principal)" : "") + " • OpenRouter";
+                (primary ? " (principal)" : "");
         }
     }
 
@@ -368,7 +381,7 @@ internal sealed partial class Freefall
             using (var preview = new Form { Text = choice.ToString(), StartPosition = FormStartPosition.CenterParent,
                 ClientSize = new Size(760, 510), MinimumSize = new Size(480, 340), Font = Font }) {
                 WindowState = original;
-                var confirm = new Button { Text = "Enviar esta foto e a pergunta ao OpenRouter", Dock = DockStyle.Bottom,
+                var confirm = new Button { Text = "Enviar esta foto e a pergunta ao " + prefs.Server, Dock = DockStyle.Bottom,
                     Height = 48, DialogResult = DialogResult.OK };
                 var cancel = new Button { Text = "Cancelar", Dock = DockStyle.Bottom,
                     Height = 40, DialogResult = DialogResult.Cancel };

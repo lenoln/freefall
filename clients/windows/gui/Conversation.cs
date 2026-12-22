@@ -32,7 +32,7 @@ internal sealed partial class Freefall
 
     void LayoutChat()
     {
-        Text = "Freefall PT 2.3";
+        Text = "Freefall PT 2.4";
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10);
         AutoScaleDimensions = new SizeF(96, 96);
@@ -47,10 +47,10 @@ internal sealed partial class Freefall
         var logo = new Label { Font = new Font("Segoe UI", 18, FontStyle.Bold) };
         Place(logo, "Freefall", 20, 16, 142, 42);
         var version = new Label { ForeColor = Mist };
-        Place(version, "PT  2.3", 151, 27, 72, 26);
+        Place(version, "PT  2.4", 151, 27, 72, 26);
         Place(reset, "+   Nova conversa", 16, 74, 196, 42);
         var section = new Label { ForeColor = Mist, Font = tag };
-        Place(section, "CONVERSAS SALVAS", 20, 176, 198, 26);
+        Place(section, "CONVERSAS SALVAS", 20, 222, 198, 26);
         chats.AccessibleName = "Conversas salvas";
         chats.BackColor = Night;
         chats.ForeColor = Color.White;
@@ -68,7 +68,7 @@ internal sealed partial class Freefall
                 TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             e.DrawFocusRectangle();
         };
-        Place(chats, "", 14, 204, 200, 284);
+        Place(chats, "", 14, 250, 200, 238);
         chats.Anchor |= AnchorStyles.Bottom;
         Place(remove, "Excluir conversa", 16, 500, 196, 38);
         Place(storage, "", 20, 550, 195, 68);
@@ -100,7 +100,7 @@ internal sealed partial class Freefall
         task.AccessibleName = "Mensagem";
         Place(task, "", 254, 426, 658, 72);
         Place(consent, "Autorizo compartilhar a tela inteira, a tarefa e o texto dos aplicativos com o provedor nesta execução. Pode haver cobrança.", 254, 502, 658, 60);
-        var notice = new Label { TextAlign = ContentAlignment.MiddleLeft };
+        notice.TextAlign = ContentAlignment.MiddleLeft;
         Place(notice, "O OpenRouter recebe sua pergunta e até 6 trocas anteriores, inclusive descrições da tela. Pode haver cobrança.", 254, 502, 658, 60);
         Place(send, "Enviar", 746, 568, 166, 40);
         Place(stop, "Parar", 620, 568, 114, 40);
@@ -121,7 +121,7 @@ internal sealed partial class Freefall
             consent.Checked = false;
             consent.Visible = screen.Checked;
             notice.Visible = !screen.Checked;
-            state.Text = screen.Checked ? "Tela inteira  •  Simulação" : "Só texto  •  OpenRouter";
+            RefreshProvider();
             send.Text = screen.Checked ? "Analisar tela" : "Enviar";
             UpdateButtons();
         };

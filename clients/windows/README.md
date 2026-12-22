@@ -272,6 +272,27 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
+### Seleção de IA na versão 2.4
+
+1. Abra o Ollama (porta 11434) ou inicie o servidor local na aba Developer
+   do LM Studio (porta 1234). Use modelos baixados no computador.
+2. Abra **IA e configurações → Seleção de IA**. Escolha um provedor,
+   confira a porta e clique em **Atualizar**. A busca usa apenas 127.0.0.1.
+3. Escolha o modelo de conversa e um modelo com visão para **Foto**.
+   Se deixar o segundo campo vazio, o Freefall usará o primeiro para ambos.
+   Clique em **Salvar** e teste primeiro uma pergunta de texto.
+
+No modo local, o Freefall usa a API compatível com OpenAI do servidor
+selecionado, sem chave e sem recorrer ao OpenRouter em caso de falha.
+Para analisar a tela, use **Foto**. O cliente original fica indisponível
+nesse modo. O ditado **Win + H** ainda pode enviar áudio à Microsoft.
+Ao trocar de provedor, abra uma nova conversa se quiser evitar compartilhar
+o contexto anterior. As preferências de memória acompanham as perguntas.
+
+Em **Voz e jogo**, ajuste a leitura, o modo Gamer e a exigência de começar
+a pergunta com “Freefall”. Essa opção filtra a transcrição durante a sessão.
+Em **Memória e uso**, consulte o consumo informado pelo provedor.
+
 ### Conversa contínua 2.3
 
 Na janela de voz, marque **Conversa contínua** antes de autorizar. É uma
@@ -298,7 +319,7 @@ transcrições, envios e custos. Para testar, comece com **Só texto**.
    O atalho depende de estar disponível no Windows. O modo manual continua
    sem envio automático.
 2. Escolha **Só texto** ou **Foto** de um monitor. Foto envia uma imagem
-   inteira desse monitor e a pergunta ao OpenRouter por envio, sem prévia.
+   inteira desse monitor e a pergunta ao provedor selecionado por envio, sem prévia.
    O painel pode aparecer na foto. Oculte dados privados antes de começar.
    Em Só texto, a pergunta pode incluir até seis trocas de contexto.
 3. Selecione **Win + H** ou **Microfone local**, confira o aviso, marque a
@@ -340,7 +361,7 @@ Ative **Analisar tela** e escolha a origem antes de autorizar.
 - **Freefall** mantém o fluxo original do cliente na tela principal.
 - **Foto** captura um único monitor em Windows 10 (1703 ou superior) ou 11.
   A prévia mostra a imagem local. Confira a tela e confirme o envio ao
-  OpenRouter, ou cancele. Apenas a pergunta e o JPEG seguem para o modelo,
+  provedor selecionado, ou cancele. A pergunta, as preferências e o JPEG seguem para o modelo,
   sem o histórico. A imagem não é gravada no histórico. Proteções do Windows
   ou do jogo podem deixar a captura preta. A troca de monitor exige nova
   autorização e o modelo pode cobrar pelo uso de imagem.
@@ -350,7 +371,7 @@ Ative **Analisar tela** e escolha a origem antes de autorizar.
 - **Só texto** é o modo inicial. Escreva e clique em **Enviar** ou use
   Ctrl + Enter. A interface envia a pergunta e até seis pares de perguntas
   e respostas anteriores, inclusive descrições da tela, pelo Python integrado ao Freefall para o
-  OpenRouter (anthropic/claude-haiku-5.5), usando OPENROUTER_API_KEY.
+  provedor selecionado. O OpenRouter usa OPENROUTER_API_KEY.
   As respostas de análises anteriores são identificadas e numeradas no contexto.
   Perguntas de acompanhamento usam a descrição em texto, sem reenviar a imagem.
   Esse modo não captura a tela. O provedor pode cobrar pelo uso.
@@ -380,5 +401,5 @@ ainda não foi autorizado, use o atalho original **Freefall** para conferir os
 destinatários e consentir no terminal. Feche as duas janelas antes de voltar.
 O botão de autorização da interface não substitui a autorização do cliente.
 
-The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs and gui/Conversation.cs and gui/VoiceSession.cs with the .NET Framework compiler.
+The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs, gui/Conversation.cs, gui/VoiceSession.cs and gui/Settings.cs with the .NET Framework compiler.
 Smoke.cs is test-only and runs a fake subprocess without capturing a desktop.

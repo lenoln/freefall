@@ -7,6 +7,13 @@ using System.Windows.Forms;
 
 internal sealed partial class Freefall
 {
+    static string WakeQuestion(string text)
+    {
+        var match = Regex.Match(text, @"^free\s*fall\b[\s,.:;!?-]+(.+)$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline);
+        return match.Success ? match.Groups[1].Value.Trim() : "";
+    }
+
     const int VoiceKey = 211;
     readonly Button voiceMode = new Button();
     bool voiceKeyRegistered;
@@ -35,7 +42,7 @@ internal sealed partial class Freefall
 
     void StartSession()
     {
-        if (session != null || active != null || recording || reviewing || !Enabled) return;
+        if (!prefs.Valid() || session != null || active != null || recording || reviewing || !Enabled) return;
         if (task.TextLength > 0) {
             MessageBox.Show(this, "Envie ou limpe a mensagem atual antes de iniciar o modo de voz.");
             return;
@@ -86,7 +93,7 @@ internal sealed partial class Freefall
             host = owner;
             launchDictation = LaunchWindowsDictation;
             transmit = owner.Chat;
-            Text = "Freefall PT 2.3   •   Voz";
+            Text = "Freefall PT 2.4   •   Voz";
             Font = owner.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -175,6 +182,8 @@ internal sealed partial class Freefall
             agree.Text = source.SelectedIndex == 0 ?
                 "Autorizo o envio automático das perguntas e até seis trocas anteriores ao OpenRouter nesta sessão." :
                 "Autorizo o envio automático de uma foto do monitor escolhido e da pergunta ao OpenRouter a cada envio, sem prévia, até encerrar.";
+            agree.Text = agree.Text.Replace("OpenRouter", host.prefs.Server);
+            if (host.prefs.Wake) status.Text = "Inicie cada frase com “Freefall”";
             details.Text = (input.SelectedIndex == 0 ?
                 "Use Win + H. A Microsoft pode receber áudio. Qualquer texto digitado, colado ou ditado será enviado após 3 segundos sem edição. Pare o ditado pelo Windows." :
                 "O microfone local ouve uma frase por pergunta. Ao reconhecer a fala, aguarda 3 segundos antes do envio.") +
@@ -201,6 +210,7 @@ internal sealed partial class Freefall
             var area = Screen.FromControl(this).WorkingArea;
             Location = new Point(area.Right - Width - 20, area.Top + 24);
             details.Text = target == null ? "Somente texto • sem captura" : "Foto automática por envio • " + target.device;
+            if (host.prefs.Wake) keyLabel.Text = "Comece com “Freefall” • Esc para sair";
             phase = Phase.Ready;
             Toggle();
         }
@@ -286,7 +296,7 @@ internal sealed partial class Freefall
             }
             status.Text = "● Microfone ligado • fale uma frase";
             try {
-                if (host.speech == null) host.speech = CreateSpeech();
+                if (host.speech == null) host.speech = host.CreateSpeech();
                 host.speech.StartDictation(delegate(string text) {
                     if (generation != turn || phase != Phase.Listening) return;
                     if (String.IsNullOrWhiteSpace(text)) { Ready("Não ouvi a pergunta. Tente de novo."); return; }
@@ -335,6 +345,13 @@ internal sealed partial class Freefall
         {
             if (phase != Phase.Waiting || host.active != null || !Visible || WindowState == FormWindowState.Minimized) { CancelTurn(); return; }
             string text = words.Text.Trim();
+            if (host.prefs.Wake) {
+                text = WakeQuestion(text);
+                if (text.Length == 0) {
+                    Ready("Diga Freefall antes da pergunta. Nada enviado.");
+                    return;
+                }
+            }
             if (text.Length == 0 || text.Length > 4000) { Ready("Confira o tamanho da pergunta."); return; }
             int turn = generation;
             phase = Phase.Sending;
@@ -377,7 +394,7 @@ internal sealed partial class Freefall
             action.Text = "Silenciar";
             int turn = generation;
             try {
-                if (host.speech == null) host.speech = CreateSpeech();
+                if (host.speech == null) host.speech = host.CreateSpeech();
                 host.speech.Read(Regex.Replace(answer, @"[`*#]", ""), delegate {
                     PlaybackEnded(turn);
                 });
