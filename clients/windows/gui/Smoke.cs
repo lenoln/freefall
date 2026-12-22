@@ -12,6 +12,9 @@ internal sealed partial class Freefall
 
     internal async Task Check()
     {
+        if (!ChatFailure(13, "").Contains("certificado") || !ChatFailure(16, "401").Contains("chave") ||
+            !ChatFailure(16, "402").Contains("créditos") || ChatFailure(16, "private").Contains("private"))
+            throw new Exception("Chat diagnostics");
         var start = new System.Diagnostics.ProcessStartInfo();
         const string name = "OPENROUTER_API_KEY";
         start.EnvironmentVariables.Remove(name);

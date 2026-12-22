@@ -1,4 +1,3 @@
-using System.Net;
 using System.Collections.Generic;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -25,7 +24,6 @@ internal sealed partial class Freefall : Form
     [STAThread]
     static void Main()
     {
-        ServicePointManager.SecurityProtocol = SecurityProtocolType.SystemDefault;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new Freefall());
@@ -41,13 +39,11 @@ internal sealed partial class Freefall : Form
     readonly Button reset = new Button();
     readonly CheckBox screen = new CheckBox();
     readonly List<Message> history = new List<Message>();
-    HttpWebRequest request;
     const string Welcome = "Como posso ajudar?\r\n\r\nEscreva uma pergunta ou marque Analisar tela para descrever o que está aberto.";
-    const string Endpoint = "https://openrouter.ai/api/v1/chat/completions";
 
     public Freefall()
     {
-        Text = "Freefall PT 1.3 • Conversa";
+        Text = "Freefall PT 1.4 • Conversa";
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10);
         AutoScaleDimensions = new SizeF(96, 96);
@@ -108,7 +104,7 @@ internal sealed partial class Freefall : Form
         send.Click += async delegate { if (screen.Checked) await Analyze(); else await Chat(); };
         stop.Click += delegate { StopClient(); };
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
-            if (active != null || request != null) { StopClient(); e.Cancel = !cancelled; }
+            if (active != null) { StopClient(); e.Cancel = !cancelled; }
         };
         UpdateButtons();
         ActiveControl = task;
@@ -127,7 +123,7 @@ internal sealed partial class Freefall : Form
 
     void UpdateButtons()
     {
-        bool idle = active == null && request == null;
+        bool idle = active == null;
         send.Enabled = idle && (!screen.Checked || consent.Checked) && task.Text.Trim().Length > 0;
         stop.Enabled = !idle && !cancelled;
         reset.Enabled = screen.Enabled = task.Enabled = consent.Enabled = idle;
@@ -178,16 +174,60 @@ internal sealed partial class Freefall : Form
         return value.choices[0].message.content.Trim();
     }
 
-    static string SendText(HttpWebRequest http, byte[] data)
+    // Only fixed code goes on the command line. Conversation bytes travel on stdin.
+    const string ChatScript = @"
+import os, sys, socket
+import httpx
+body = sys.stdin.buffer.read()
+key = os.environ.get('OPENROUTER_API_KEY', '').strip()
+if not key:
+    sys.exit(10)
+try:
+    r = httpx.post('https://openrouter.ai/api/v1/chat/completions',
+        headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'},
+        content=body, timeout=httpx.Timeout(90, connect=15), follow_redirects=False)
+except httpx.TimeoutException:
+    sys.exit(11)
+except httpx.ProxyError:
+    sys.exit(12)
+except httpx.RequestError as exc:
+    if 'CERTIFICATE_VERIFY_FAILED' in str(exc):
+        sys.exit(13)
+    cause = exc
+    while cause:
+        if isinstance(cause, socket.gaierror):
+            sys.exit(14)
+        cause = cause.__cause__
+    sys.exit(15)
+if r.status_code != 200:
+    print(r.status_code)
+    sys.exit(16)
+sys.stdout.buffer.write(r.content)
+";
+
+    static string ChatFailure(int code, string output)
     {
-        http.Method = "POST";
-        http.AllowAutoRedirect = false;
-        http.ContentType = "application/json";
-        http.Timeout = http.ReadWriteTimeout = 90000;
-        http.ContentLength = data.Length;
-        using (var input = http.GetRequestStream()) input.Write(data, 0, data.Length);
-        using (var response = http.GetResponse())
-        using (var output = response.GetResponseStream()) return Decode(output);
+        switch (code) {
+            case 10: return "Configure OPENROUTER_API_KEY nas variáveis de usuário do Windows.";
+            case 11: return "O tempo de conexão ou resposta do OpenRouter expirou.";
+            case 12: return "O proxy recusou a conexão com o OpenRouter.";
+            case 13: return "Falha ao validar o certificado de openrouter.ai. Confira a rede ou o proxy.";
+            case 14: return "Falha de DNS ao localizar openrouter.ai.";
+            case 15: return "A conexão com o OpenRouter falhou ou foi interrompida.";
+            case 16:
+                int status;
+                if (!Int32.TryParse(output.Trim(), out status)) break;
+                string prefix = "OpenRouter • HTTP " + status + " • ";
+                switch (status) {
+                    case 401: return prefix + "Confira a chave.";
+                    case 402: return prefix + "Confira os créditos.";
+                    case 403: return prefix + "Acesso recusado.";
+                    case 404: return prefix + "Modelo ou serviço indisponível.";
+                    case 429: return prefix + "Limite de solicitações atingido. Aguarde.";
+                    default: return prefix + "A consulta não foi concluída.";
+                }
+        }
+        return "O Python do Freefall encerrou com código " + code + ". Confira a instalação.";
     }
 
     void Record(string question, string answer, bool success, bool captured)
@@ -214,51 +254,67 @@ internal sealed partial class Freefall : Form
     {
         if (!send.Enabled || screen.Checked) return;
         string question = task.Text.Trim();
-        string answer = "Não foi possível ler a resposta do OpenRouter.";
+        string python = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(client)),
+            "brain", "python", "python.exe");
+        if (!File.Exists(python)) {
+            Record(question, "Python do Freefall não encontrado em " + python, false, false);
+            return;
+        }
+        string answer = "O OpenRouter não retornou uma resposta de texto válida.";
         bool ok = false;
         cancelled = false;
-        try {
-            string key = Environment.GetEnvironmentVariable("OPENROUTER_API_KEY");
-            if (String.IsNullOrWhiteSpace(key))
-                key = Environment.GetEnvironmentVariable("OPENROUTER_API_KEY", EnvironmentVariableTarget.User);
-            if (String.IsNullOrWhiteSpace(key)) {
-                answer = "Configure OPENROUTER_API_KEY nas variáveis de usuário do Windows.";
-                return;
-            }
-            var http = WebRequest.CreateHttp(Endpoint);
-            http.Headers[HttpRequestHeader.Authorization] = "Bearer " + key.Trim();
-            byte[] data = BuildBody(question);
-            request = http;
-            state.Text = "Aguardando o OpenRouter…";
-            UpdateButtons();
-            answer = await Task.Run(() => SendText(http, data));
-            ok = true;
-        } catch (WebException ex) {
-            using (var response = ex.Response as HttpWebResponse) {
-                answer = response == null ? "Falha de conexão com o OpenRouter. Verifique a rede." :
-                    "OpenRouter • HTTP " + (int)response.StatusCode +
-                    (response.StatusCode == HttpStatusCode.PaymentRequired ? " • Verifique os créditos." :
-                    response.StatusCode == HttpStatusCode.Unauthorized ? " • Confira a chave." : " • Tente novamente.");
-            }
-        } catch (Exception) {
-            answer = "Não foi possível concluir a consulta ao OpenRouter.";
-        } finally {
-            request = null;
-            if (!IsDisposed) {
-                state.Text = "Só texto  •  OpenRouter";
-                Record(question, cancelled ? "Envio interrompido." : answer, ok && !cancelled, false);
+        using (var p = new Process()) {
+            try {
+                p.StartInfo = new ProcessStartInfo(python, "-I -B -c " + Quote(ChatScript)) {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+                    WorkingDirectory = Path.GetDirectoryName(python)
+                };
+                SupplyKey(p.StartInfo, () => Environment.GetEnvironmentVariable(
+                    "OPENROUTER_API_KEY", EnvironmentVariableTarget.User));
+                if (String.IsNullOrWhiteSpace(p.StartInfo.EnvironmentVariables["OPENROUTER_API_KEY"])) {
+                    answer = ChatFailure(10, "");
+                    return;
+                }
+                byte[] data = BuildBody(question);
+                p.Start();
+                active = p;
+                state.Text = "Aguardando o OpenRouter…";
+                UpdateButtons();
+                var stdout = p.StandardOutput.ReadToEndAsync();
+                var stderr = p.StandardError.ReadToEndAsync();
+                using (var input = p.StandardInput.BaseStream)
+                    await input.WriteAsync(data, 0, data.Length);
+                await Task.Run(() => p.WaitForExit());
+                string output = await stdout;
+                await stderr; // Never display raw Python errors or request headers.
+                if (p.ExitCode == 0) {
+                    answer = Decode(new MemoryStream(Encoding.UTF8.GetBytes(output)));
+                    ok = true;
+                } else answer = ChatFailure(p.ExitCode, output);
+            } catch (InvalidDataException) {
+                answer = "O OpenRouter retornou uma resposta sem texto.";
+            } catch (SerializationException) {
+                answer = "Resposta inesperada do OpenRouter. Confira se a rede exige login.";
+            } catch (Exception) {
+                if (active != null && !p.HasExited && !cancelled) {
+                    StopClient();
+                    cancelled = false;
+                }
+                answer = "Falha ao iniciar ou comunicar com o Python do Freefall.";
+            } finally {
+                active = null;
+                if (!IsDisposed) {
+                    state.Text = "Só texto  •  OpenRouter";
+                    Record(question, cancelled ? "Envio interrompido." : answer, ok && !cancelled, false);
+                }
             }
         }
     }
 
     void StopClient()
     {
-        if (request != null) {
-            cancelled = true;
-            request.Abort();
-            UpdateButtons();
-            return;
-        }
         if (active == null) return;
         try {
             // The bundled brain exits when the client closes its stdin pipe.

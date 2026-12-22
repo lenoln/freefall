@@ -272,11 +272,11 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
-### Conversa contínua na versão 1.3
+### Conversa contínua na versão 1.4
 
 - **Só texto** é o modo inicial. Escreva e clique em **Enviar** ou use
   Ctrl + Enter. A interface envia a pergunta e até seis pares de perguntas
-  e respostas anteriores, inclusive descrições da tela, diretamente ao
+  e respostas anteriores, inclusive descrições da tela, pelo Python integrado ao Freefall para o
   OpenRouter (anthropic/claude-haiku-5.5), usando OPENROUTER_API_KEY.
   Esse modo não captura a tela. O provedor pode cobrar pelo uso.
 - Para analisar o que está visível, marque **Analisar tela**, oculte dados
