@@ -49,6 +49,7 @@ internal sealed partial class Freefall : Form
         folder = directory;
         LayoutChat();
         SetupAssistant();
+        SetupSession();
         consent.CheckedChanged += delegate { UpdateButtons(); };
         task.TextChanged += delegate { consent.Checked = false; UpdateButtons(); };
         task.KeyDown += delegate(object sender, KeyEventArgs e) {
@@ -73,6 +74,7 @@ internal sealed partial class Freefall : Form
     {
         bool idle = active == null && !recording && !reviewing;
         UpdateVoice();
+        voiceMode.Enabled = idle;
         send.Enabled = idle && (!screen.Checked || consent.Checked) && task.Text.Trim().Length > 0;
         stop.Enabled = active != null && !cancelled;
         save.Enabled = idle && turns.Count == 0;
@@ -225,7 +227,7 @@ sys.stdout.buffer.write(r.content)
         return "O Python do Freefall encerrou com código " + code + ". Confira a instalação.";
     }
 
-    void Record(string question, string answer, bool success, bool captured)
+    void Record(string question, string answer, bool success, bool captured, VoicePanel voice = null)
     {
         ShowTurn(new Turn { question = question, answer = answer, screen = captured }, success);
         if (success) {
@@ -234,19 +236,25 @@ sys.stdout.buffer.write(r.content)
         }
         screen.Checked = false;
         UpdateButtons();
+        if (voice != null) {
+            if (voice == session) voice.Result(answer, success);
+            return;
+        }
         task.Focus();
         if (success && autoRead.Checked) ReadLast();
     }
 
-    async Task Chat(byte[] photo = null)
+    async Task Chat(byte[] photo = null, VoicePanel voice = null, string spoken = null)
     {
-        if (photo == null && (!send.Enabled || screen.Checked)) return;
-        if (photo != null && (!screen.Checked || SelectedMonitor() == null || active != null)) return;
-        string question = task.Text.Trim();
+        if (voice == null) {
+            if (photo == null && (!send.Enabled || screen.Checked)) return;
+            if (photo != null && (!screen.Checked || SelectedMonitor() == null || active != null)) return;
+        } else if (voice != session || active != null || !voice.CanSend(photo != null)) return;
+        string question = voice == null ? task.Text.Trim() : spoken;
         string python = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(client)),
             "brain", "python", "python.exe");
         if (!File.Exists(python)) {
-            Record(question, "Python do Freefall não encontrado em " + python, false, photo != null);
+            Record(question, "Python do Freefall não encontrado em " + python, false, photo != null, voice);
             return;
         }
         string answer = "O OpenRouter não retornou uma resposta de texto válida.";
@@ -296,7 +304,7 @@ sys.stdout.buffer.write(r.content)
                 active = null;
                 if (!IsDisposed) {
                     state.Text = "Só texto  •  OpenRouter";
-                    Record(question, cancelled ? "Envio interrompido." : answer, ok && !cancelled, photo != null);
+                    Record(question, cancelled ? "Envio interrompido." : answer, ok && !cancelled, photo != null, voice);
                 }
             }
         }

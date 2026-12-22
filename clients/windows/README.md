@@ -272,7 +272,32 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
-### Voz e acesso rápido na versão 2.1
+### Modo de voz 2.2
+
+1. Com o campo principal vazio, abra **Modo de voz** ou pressione **Ctrl + Alt + V**.
+   O atalho depende de estar disponível no Windows. O modo manual continua
+   sem envio automático.
+2. Escolha **Só texto** ou **Foto** de um monitor. Foto envia uma imagem
+   inteira desse monitor e a pergunta ao OpenRouter por envio, sem prévia.
+   O painel pode aparecer na foto. Oculte dados privados antes de começar.
+   Em Só texto, a pergunta pode incluir até seis trocas de contexto.
+3. Selecione **Win + H** ou **Microfone local**, confira o aviso, marque a
+   autorização e clique em **Iniciar**. A autorização vale só nesta sessão.
+4. No modo Win + H, pressione **Win + H** no painel e fale. O programa não
+   controla o microfone do Windows. Pare o ditado no Windows após falar.
+   Qualquer texto no campo, inclusive colado ou digitado, dispara o envio
+   após três segundos sem edição. Uma pausa longa pode enviar uma frase
+   incompleta. No modo local, o reconhecedor português do Windows sinaliza
+   o fim de uma frase antes da contagem. Sem fala, a espera expira.
+5. Use **Ctrl + Alt + V** para cancelar durante a contagem, interromper uma
+   resposta ou, quando o painel estiver pronto, iniciar outra pergunta.
+   A leitura automática requer uma voz portuguesa SAPI instalada.
+   A sessão não reativa o microfone local sem sua ação.
+6. Use **Encerrar sessão** ou **Esc** com o painel em foco para voltar à
+   conversa. Encerrar não desfaz envios já realizados. O histórico segue
+   a opção definida na janela principal. Cobranças do provedor podem se aplicar.
+
+### Voz e acesso rápido no modo manual
 
 - Use **Ctrl + Alt + F** para restaurar e focar o Freefall enquanto ele estiver
   aberto e ocioso. A janela indica se outro programa já reservou o atalho.
@@ -335,5 +360,5 @@ ainda não foi autorizado, use o atalho original **Freefall** para conferir os
 destinatários e consentir no terminal. Feche as duas janelas antes de voltar.
 O botão de autorização da interface não substitui a autorização do cliente.
 
-The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs and gui/Conversation.cs with the .NET Framework compiler.
+The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs and gui/Conversation.cs and gui/VoiceSession.cs with the .NET Framework compiler.
 Smoke.cs is test-only and runs a fake subprocess without capturing a desktop.

@@ -21,6 +21,70 @@ internal sealed partial class Freefall
         public void Dispose() {}
     }
 
+    sealed partial class VoicePanel
+    {
+        public async Task CheckSession(FakeVoice mic)
+        {
+            int photos = 0, sends = 0;
+            captureImage = delegate { photos++; return new System.Drawing.Bitmap(8, 8); };
+            transmit = delegate(byte[] image, VoicePanel panel, string question) {
+                if (!CanSend(image != null) || CanSend(image == null) || question != "O que vejo?")
+                    throw new Exception("Voice authorization");
+                sends++;
+                panel.Result("**Resposta**", true);
+                return Task.FromResult(0);
+            };
+            Toggle();
+            if (phase != Phase.Setup || action.Enabled) throw new Exception("Missing opt-in");
+            agree.Checked = true;
+            source.SelectedIndex = 1;
+            if (agree.Checked) throw new Exception("Changed screen");
+            input.SelectedIndex = 1;
+            agree.Checked = true;
+            Authorize();
+            mic.recognized("Cancelar");
+            if (phase != Phase.Waiting || CanSend(true)) throw new Exception("Countdown");
+            Toggle();
+            if (phase != Phase.Ready || photos != 0) throw new Exception("Cancel");
+            Toggle();
+            mic.recognized("O que vejo?");
+            await Task.Delay(3800);
+            if (photos != 1 || sends != 1 || mic.spoken != "Resposta" || phase != Phase.Speaking)
+                throw new Exception("Capture and read");
+            Toggle();
+            if (mic.spoken != null) throw new Exception("Silence");
+            Toggle();
+            mic.recognized("Cancelar");
+            Submit();
+            Close();
+            await Task.Delay(400);
+            if (photos != 1 || sends != 1) throw new Exception("Late capture");
+        }
+
+        public async Task CheckWindowsDictation()
+        {
+            int sends = 0;
+            captureImage = delegate { throw new Exception("Unexpected photo"); };
+            transmit = delegate(byte[] image, VoicePanel panel, string question) {
+                if (image != null || !CanSend(false) || question != "Pergunta completa")
+                    throw new Exception("Text scope");
+                sends++;
+                panel.Result("Resposta", true);
+                return Task.FromResult(0);
+            };
+            agree.Checked = true;
+            Authorize();
+            words.Text = "Pergunta";
+            await Task.Delay(1500);
+            words.Text += " completa";
+            await Task.Delay(1800);
+            if (sends != 0) throw new Exception("Edit must restart timer");
+            await Task.Delay(1800);
+            if (sends != 1 || phase != Phase.Speaking) throw new Exception("Single automatic send");
+            Close();
+        }
+    }
+
     void CheckAssistant()
     {
         var fake = new FakeVoice();
@@ -56,6 +120,11 @@ internal sealed partial class Freefall
     internal async Task Check()
     {
         CheckAssistant();
+        StartSession();
+        await session.CheckSession((FakeVoice)speech);
+        if (session != null || !Visible) throw new Exception("Session cleanup");
+        StartSession();
+        await session.CheckWindowsDictation();
         if (!ChatFailure(13, "").Contains("certificado") || !ChatFailure(16, "401").Contains("chave") ||
             !ChatFailure(16, "402").Contains("créditos") || ChatFailure(16, "private").Contains("private"))
             throw new Exception("Chat diagnostics");

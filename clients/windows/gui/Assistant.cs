@@ -87,7 +87,12 @@ internal sealed partial class Freefall
 
     protected override void WndProc(ref System.Windows.Forms.Message m)
     {
-        if (m.Msg == 0x0312 && m.WParam.ToInt32() == HotkeyId && hotkey && Enabled && !reviewing && active == null) {
+        if (m.Msg == 0x0312 && m.WParam.ToInt32() == VoiceKey && voiceKeyRegistered) {
+            if (session == null) StartSession();
+            else session.Toggle();
+            return;
+        }
+        if (session == null && m.Msg == 0x0312 && m.WParam.ToInt32() == HotkeyId && hotkey && Enabled && !reviewing && active == null) {
             BringChat();
             return;
         }
