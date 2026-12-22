@@ -156,9 +156,21 @@ internal sealed partial class Freefall
         if (WakeQuestion("Freefall, qual o preço?") != "qual o preço?" ||
             WakeQuestion("Free Fall teste") != "teste" || WakeQuestion("oi") != "")
             throw new Exception("Wake phrase");
+        using (var legacy = new MemoryStream(Encoding.UTF8.GetBytes("{}"))) {
+            var old = (Preferences)new DataContractJsonSerializer(typeof(Preferences)).ReadObject(legacy);
+            if (old.Context != 4096 || old.Minutes != 5 || old.Pixels != 1280 || old.Think)
+                throw new Exception("2.4 settings migration");
+        }
+        using (var original = new System.Drawing.Bitmap(900, 1600))
+        using (var jpeg = new MemoryStream()) {
+            WritePhoto(original, jpeg, 960);
+            jpeg.Position = 0;
+            using (var resized = new System.Drawing.Bitmap(jpeg))
+                if (resized.Width != 540 || resized.Height != 960) throw new Exception("Resize");
+        }
         foreach (string server in new[] { Ollama, Studio }) {
             var localPrefs = new Preferences { Server = server, TextModel = "texto", Vision = "foto",
-                Gamer = true, Memory = "Use reais", Volume = 34, Rate = 2 };
+                Context = 8192, Think = true, Minutes = 8, Pixels = 1920, Gamer = true, Memory = "Use reais", Volume = 34, Rate = 2 };
             WritePrefs(localPrefs);
             using (var test = new Freefall(folder)) {
                 if (test.prefs.Server != server || !test.prefs.Local || test.HasLegacy ||
@@ -170,7 +182,8 @@ internal sealed partial class Freefall
                     .ReadObject(new MemoryStream(test.BuildBody("Conversa")));
                 var photo = (PhotoRequest)new DataContractJsonSerializer(typeof(PhotoRequest))
                     .ReadObject(new MemoryStream(test.PhotoBody("Imagem", new byte[] { 1 })));
-                if (body.model != "texto" || photo.model != "foto" || body.server != server ||
+                if (body.context != 8192 || !photo.think || photo.minutes != 8 || test.prefs.Pixels != 1920 ||
+                    body.model != "texto" || photo.model != "foto" || body.server != server ||
                     photo.server != server || body.port != (server == Ollama ? 11434 : 1234) ||
                     !body.messages[0].content.Contains("Use reais") || !photo.style.Contains("gamer"))
                     throw new Exception("Model routing");

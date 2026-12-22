@@ -93,7 +93,7 @@ internal sealed partial class Freefall
             host = owner;
             launchDictation = LaunchWindowsDictation;
             transmit = owner.Chat;
-            Text = "Freefall PT 2.4   •   Voz";
+            Text = "Freefall PT 2.5   •   Voz";
             Font = owner.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -366,7 +366,7 @@ internal sealed partial class Freefall
                 try {
                     using (var bitmap = captureImage(target.device))
                     using (var stream = new MemoryStream()) {
-                        bitmap.Save(stream, ImageFormat.Jpeg);
+                        WritePhoto(bitmap, stream, host.prefs.PhotoLimit);
                         photo = stream.ToArray();
                     }
                 } catch {

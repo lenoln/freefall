@@ -98,7 +98,8 @@ internal sealed partial class Freefall : Form
     class Payload
     {
         [DataMember] public string model, server;
-        [DataMember] public int port;
+        [DataMember] public int port, context, minutes;
+        [DataMember] public bool think;
         [DataMember] public List<Message> messages;
     }
     [DataContract]
@@ -139,7 +140,7 @@ internal sealed partial class Freefall : Form
         messages.Insert(0, new Message("system", instructions.ToString()));
         messages.Add(new Message("user", question));
         using (var stream = new MemoryStream()) {
-            new DataContractJsonSerializer(typeof(Payload)).WriteObject(stream, new Payload { messages = messages, model = prefs.TextModel, server = prefs.Server, port = prefs.Port });
+            new DataContractJsonSerializer(typeof(Payload)).WriteObject(stream, new Payload { messages = messages, model = prefs.TextModel, server = prefs.Server, port = prefs.Port, context = prefs.Context, minutes = prefs.Minutes, think = prefs.Think });
             return stream.ToArray();
         }
     }
@@ -148,14 +149,15 @@ internal sealed partial class Freefall : Form
     sealed class PhotoRequest
     {
         [DataMember] public string question, image, model, server, style;
-        [DataMember] public int port;
+        [DataMember] public int port, context, minutes;
+        [DataMember] public bool think;
     }
 
     byte[] PhotoBody(string question, byte[] photo)
     {
         using (var stream = new MemoryStream()) {
             new DataContractJsonSerializer(typeof(PhotoRequest)).WriteObject(stream,
-                new PhotoRequest { model = prefs.Vision, server = prefs.Server, port = prefs.Port, style = prefs.Style(), question = question, image = Convert.ToBase64String(photo) });
+                new PhotoRequest { model = prefs.Vision, server = prefs.Server, port = prefs.Port, context = prefs.Context, minutes = prefs.Minutes, think = prefs.Think, style = prefs.Style(), question = question, image = Convert.ToBase64String(photo) });
             return stream.ToArray();
         }
     }
@@ -176,6 +178,9 @@ import httpx
 data = json.load(sys.stdin.buffer)
 provider = data.pop('server')
 port = data.pop('port')
+context = data.pop('context', 4096)
+minutes = data.pop('minutes', 5)
+think = data.pop('think', False)
 model = data['model']
 photo = 'image' in data
 local = provider in ('Ollama', 'LM Studio')
@@ -214,7 +219,17 @@ try:
                 sys.exit(18)
             if photo and info.get('capabilities') and 'vision' not in info['capabilities']:
                 sys.exit(19)
-        r = client.post(root + '/v1/chat/completions', headers=headers, json=data)
+            if photo:
+                user = data['messages'][-1]
+                parts = user['content']
+                user['content'] = parts[0]['text']
+                user['images'] = [parts[1]['image_url']['url'].split(',', 1)[1]]
+            data.update(stream=False, options={'num_ctx': context}, keep_alive=str(minutes) + 'm')
+            if 'thinking' in (info.get('capabilities') or []):
+                data['think'] = think
+            r = client.post(root + '/api/chat', headers=headers, json=data)
+        else:
+            r = client.post(root + '/v1/chat/completions', headers=headers, json=data)
 except httpx.TimeoutException:
     sys.exit(11)
 except httpx.ProxyError:
@@ -231,7 +246,14 @@ except httpx.RequestError as exc:
 if r.status_code != 200:
     print(r.status_code)
     sys.exit(16)
-sys.stdout.buffer.write(r.content)
+if provider == 'Ollama':
+    result = r.json()
+    total = (result.get('prompt_eval_count') or 0) + (result.get('eval_count') or 0)
+    answer = {'choices': [{'message': {'content': result['message']['content']}}],
+              'usage': {'total_tokens': total}}
+    sys.stdout.buffer.write(json.dumps(answer).encode())
+else:
+    sys.stdout.buffer.write(r.content)
 ";
 
     string LocalFailure(int code, string output, bool image)

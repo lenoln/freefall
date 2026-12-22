@@ -272,7 +272,35 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
-### Seleção de IA na versão 2.4
+### Perfis do Ollama na versão 2.5
+
+Em **IA e configurações → Seleção de IA**, selecione **Ollama**. Abra a
+aba **Ollama**, escolha um perfil e clique em **Salvar**. Os perfis usam os
+modelos locais qwen3.5:2b e qwen3.5:9b. Não baixam modelos. Você pode mudar
+os dois nomes na aba de seleção antes de salvar.
+
+| Perfil | Conversa | Foto | Thinking | Contexto | Maior lado da foto |
+| --- | --- | --- | --- | --- | --- |
+| Econômico | 2B | 2B | Desligado | 2048 | 960 px |
+| Gamer | 2B | 9B | Desligado | 4096 | 1280 px |
+| Qualidade | 9B | 9B | Ligado | 8192 | 1920 px |
+
+Gamer ativa respostas curtas. Os demais perfis desativam essa opção.
+Thinking só é enviado a modelos que anunciam essa capacidade. Fotos de
+monitor e de voz mantêm a proporção e nunca são ampliadas. Se uma legenda
+ficar pequena, aumente o limite da foto. Modelos comprovadamente sem visão
+ficam fora da lista de fotos. O Freefall verifica a capacidade de novo no envio.
+
+O seletor ao lado de **Atualizar lista** serve para **Carregar**,
+**Descarregar** e **Testar velocidade**. Essas ações são imediatas e afetam
+o servidor compartilhado com outros aplicativos. O teste usa uma pergunta
+fixa sem tela nem histórico. O tempo inclui a carga do modelo quando necessária.
+O painel consulta o tamanho total por modelo e a parcela na GPU via
+`/api/ps`. Atualize a lista para rever esses valores. **Manter (min)**
+ajusta o tempo de permanência após a última solicitação (padrão de 5 minutos).
+O servidor pode liberar memória antes disso.
+
+### Seleção de IA
 
 1. Abra o Ollama (porta 11434) ou inicie o servidor local na aba Developer
    do LM Studio (porta 1234). Use modelos baixados no computador.
@@ -282,8 +310,8 @@ Feche o cliente original e a janela Freefall brain antes de começar.
    Se deixar o segundo campo vazio, o Freefall usará o primeiro para ambos.
    Clique em **Salvar** e teste primeiro uma pergunta de texto.
 
-No modo local, o Freefall usa a API compatível com OpenAI do servidor
-selecionado, sem chave e sem recorrer ao OpenRouter em caso de falha.
+No modo local, o Freefall usa a API nativa do Ollama ou a API compatível
+com OpenAI do LM Studio, sem chave e sem recorrer ao OpenRouter em caso de falha.
 Para analisar a tela, use **Foto**. O cliente original fica indisponível
 nesse modo. O ditado **Win + H** ainda pode enviar áudio à Microsoft.
 Ao trocar de provedor, abra uma nova conversa se quiser evitar compartilhar

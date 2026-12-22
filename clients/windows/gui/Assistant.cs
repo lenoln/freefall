@@ -340,6 +340,20 @@ internal sealed partial class Freefall
     [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorCallback cb, IntPtr data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
 
+    static void WritePhoto(Bitmap image, Stream stream, int limit)
+    {
+        double ratio = (double)limit / Math.Max(image.Width, image.Height);
+        if (ratio >= 1) { image.Save(stream, ImageFormat.Jpeg); return; }
+        using (var scaled = new Bitmap(Math.Max(1, (int)Math.Round(image.Width * ratio)),
+            Math.Max(1, (int)Math.Round(image.Height * ratio)))) {
+            using (var g = Graphics.FromImage(scaled)) {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(image, 0, 0, scaled.Width, scaled.Height);
+            }
+            scaled.Save(stream, ImageFormat.Jpeg);
+        }
+    }
+
     static Bitmap Snapshot(string name)
     {
         // Use physical pixels even when monitors use different scale factors.
@@ -392,7 +406,7 @@ internal sealed partial class Freefall
                 preview.ActiveControl = cancel;
                 if (preview.ShowDialog(this) != DialogResult.OK) return;
                 using (var stream = new MemoryStream()) {
-                    image.Save(stream, ImageFormat.Jpeg);
+                    WritePhoto(image, stream, prefs.PhotoLimit);
                     photo = stream.ToArray();
                 }
             }
