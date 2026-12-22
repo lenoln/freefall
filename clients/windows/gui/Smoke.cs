@@ -156,6 +156,10 @@ internal sealed partial class Freefall
         if (WakeQuestion("Freefall, qual o preço?") != "qual o preço?" ||
             WakeQuestion("Free Fall teste") != "teste" || WakeQuestion("oi") != "")
             throw new Exception("Wake phrase");
+        string sample = "qwen:9b  •  GPU  •  5,6 GB";
+        if (TestReport("qwen:9b", "91,1 tokens/s", "outro  •  CPU" + Environment.NewLine + sample)
+            != sample + "  •  91,1 tokens/s" || TestReport("qwen:2b", "1 s", sample) != "qwen:2b  •  1 s")
+            throw new Exception("Ollama test report");
         using (var legacy = new MemoryStream(Encoding.UTF8.GetBytes("{}"))) {
             var old = (Preferences)new DataContractJsonSerializer(typeof(Preferences)).ReadObject(legacy);
             if (old.Context != 4096 || old.Minutes != 5 || old.Pixels != 1280 || old.Think)

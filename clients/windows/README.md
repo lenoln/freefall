@@ -295,6 +295,9 @@ O seletor ao lado de **Atualizar lista** serve para **Carregar**,
 **Descarregar** e **Testar velocidade**. Essas ações são imediatas e afetam
 o servidor compartilhado com outros aplicativos. O teste usa uma pergunta
 fixa sem tela nem histórico. O tempo inclui a carga do modelo quando necessária.
+Após o teste, **Copiar resultado** copia o nome do modelo, os dados de
+memória disponíveis, o tempo e a velocidade em uma linha. Para copiar só
+as métricas, selecione o texto do resultado e pressione **Ctrl+C**.
 O painel consulta o tamanho total por modelo e a parcela na GPU via
 `/api/ps`. Atualize a lista para rever esses valores. **Manter (min)**
 ajusta o tempo de permanência após a última solicitação (padrão de 5 minutos).

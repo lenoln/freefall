@@ -191,6 +191,14 @@ internal sealed partial class Freefall
         return info;
     }
 
+    static string TestReport(string id, string speed, string memory)
+    {
+        foreach (string line in memory.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries))
+            if (line.StartsWith(id + "  •  ", StringComparison.OrdinalIgnoreCase))
+                return line + "  •  " + speed;
+        return id + "  •  " + speed;
+    }
+
     static string Loaded(int port)
     {
         var lines = new List<string>();
@@ -258,7 +266,9 @@ internal sealed partial class Freefall
         readonly CheckBox thinking = new CheckBox();
         readonly ComboBox target = new ComboBox();
         readonly TextBox running = new TextBox();
-        readonly Label result = new Label();
+        readonly TextBox result = new TextBox { ReadOnly = true, Multiline = true, BorderStyle = BorderStyle.None, BackColor = Color.White };
+        readonly Button copyTest = new Button();
+        string report;
         readonly Dictionary<string, HashSet<string>> noVision = new Dictionary<string, HashSet<string>>();
         int refreshId;
 
@@ -302,7 +312,25 @@ internal sealed partial class Freefall
                 Put(localTab, b, action, 14 + Array.IndexOf(actions, action)*171, 186, 161, 34);
                 b.Click += async delegate { await Manage(action); };
             }
-            Put(localTab, result, "O teste envia apenas uma pergunta fixa de texto.", 14, 226, 508, 52);
+            Put(localTab, result, "O teste envia apenas uma pergunta fixa de texto.", 14, 226, 338, 52);
+            Put(localTab, copyTest, "Copiar resultado", 356, 230, 161, 36);
+            copyTest.Enabled = false;
+            result.TextChanged += delegate {
+                report = null;
+                copyTest.Enabled = false;
+                copyTest.Text = "Copiar resultado";
+            };
+            copyTest.Click += delegate {
+                if (String.IsNullOrEmpty(report)) return;
+                try {
+                    Clipboard.SetText(report);
+                    copyTest.Text = "Copiado!";
+                } catch (System.Runtime.InteropServices.ExternalException) {
+                    result.Focus();
+                    result.SelectAll();
+                    MessageBox.Show(this, "Área de transferência ocupada. Tente novamente ou use Ctrl+C.");
+                }
+            };
             result.ForeColor = Teal;
             Put(localTab, new Label(), "Na memória do Ollama • tamanho total e parcela na GPU", 14, 278, 510, 24);
             running.Multiline = running.ReadOnly = true;
@@ -339,26 +367,31 @@ internal sealed partial class Freefall
                 });
                 if (IsDisposed) return;
                 result.Text = message;
-                await ShowLoaded(number);
+                string memory = await ShowLoaded(number);
+                if (test && !IsDisposed) {
+                    report = TestReport(id, message, memory);
+                    copyTest.Enabled = true;
+                }
             } catch (Exception) {
                 if (!IsDisposed) result.Text = "Falha no Ollama. Confira o modelo local, a porta e a memória disponível.";
             } finally { if (!IsDisposed) localTab.Parent.Enabled = true; }
         }
 
-        async Task ShowLoaded(int number)
+        async Task<string> ShowLoaded(int number)
         {
             string value;
             int ticket = ++refreshId;
             try { value = await Task.Run(() => Loaded(number)); }
             catch (Exception) { value = "Não foi possível consultar a memória do Ollama."; }
             if (!IsDisposed && ticket == refreshId && ports[Ollama] == number) running.Text = value;
+            return value;
         }
 
         public SettingsDialog(Freefall owner)
         {
             app = owner;
             var p = app.prefs;
-            Text = "Freefall PT 2.5   •   Configurações";
+            Text = "Freefall PT 2.5.1   •   Configurações";
             Font = owner.Font;
             ForeColor = Ink;
             ClientSize = new Size(574, 510);
