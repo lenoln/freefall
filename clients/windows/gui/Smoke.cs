@@ -1,5 +1,7 @@
 // Compile with Freefall.cs and /main:Smoke. The test acts as its own fake client.
 using System;
+using System.Runtime.Serialization.Json;
+using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -18,13 +20,16 @@ internal sealed partial class Freefall
         SupplyKey(start, () => "different");
         if (start.EnvironmentVariables[name] != "test-user") throw new Exception("Process priority");
         if (!Answer("log: brain error missing_key", "", 1).Contains(name)) throw new Exception("Missing key");
+        if (screen.Checked || send.Enabled) throw new Exception("Start text only");
+        screen.Checked = true;
+        task.Text = "teste";
         if (send.Enabled) throw new Exception("Consent required");
         consent.Checked = true;
         task.Text = Smoke.Example;
         if (send.Enabled) throw new Exception("Editing should reset consent");
         consent.Checked = true;
         await Analyze();
-        if (reply.Text.Trim() != "Olá!" || send.Enabled)
+        if (!reply.Text.Contains("Olá!") || screen.Checked || history.Count != 2 || send.Enabled)
             throw new Exception("Unexpected response " + reply.Text);
         if (Answer("session x\r\nsay: Resposta em português.\r\n", "diagnóstico separado", 0) != "Resposta em português.")
             throw new Exception("Windows line endings");
@@ -33,17 +38,28 @@ internal sealed partial class Freefall
             throw new Exception("Multiple replies");
         var partialText = Answer("say: Parcial\nlog: brain error sem rede", "error: task stopped", 1);
         if (!partialText.Contains("Parcial") || !partialText.Contains("Falha")) throw new Exception("Partial reply");
-        BeginInvoke(new Action(delegate {
-            foreach (Form d in Application.OpenForms) { if (d != this) { d.Close(); break; } }
-        }));
-        ShowResult();
+        task.Text = "E depois?";
+        if (!send.Enabled || consent.Visible) throw new Exception("Text mode");
+        var json = new DataContractJsonSerializer(typeof(Payload));
+        var body = (Payload)json.ReadObject(new MemoryStream(BuildBody(task.Text)));
+        if (body.messages.Count != 4 || body.messages[2].content != "Olá!" ||
+            body.messages[3].content != task.Text) throw new Exception("Lost context");
+        var sample = "{\"choices\":[{\"message\":{\"content\":\"Resposta!\",\"role\":\"assistant\"}}]}";
+        if (Decode(new MemoryStream(Encoding.UTF8.GetBytes(sample))) != "Resposta!") throw new Exception("JSON");
+        for (int i = 0; i < 7; i++) Record("Pergunta " + i, "Resposta", true, false);
+        if (history.Count != 12 || history[0].content != "Pergunta 1") throw new Exception("History bound");
+        Record("falha", "erro", false, false);
+        if (history[0].content != "Pergunta 1") throw new Exception("Error in history");
+        ClearChat();
+        if (history.Count != 0 || reply.Text != Welcome || task.TextLength != 0) throw new Exception("Reset");
+        screen.Checked = true;
         task.Text = "wait";
         consent.Checked = true;
         var pending = Analyze();
         await Task.Delay(200);
         StopClient();
         await pending;
-        if (reply.Text != "Análise interrompida.") throw new Exception("Stop failed");
+        if (!reply.Text.Contains("Análise interrompida.") || history.Count != 0) throw new Exception("Stop failed");
         if (!Answer("", "no terminal", 1).Contains("autorizar")) throw new Exception("Consent error");
         if (!Answer("", "CERTIFICATE_VERIFY_FAILED", 1).Contains("certificado")) throw new Exception("TLS error");
     }

@@ -272,15 +272,24 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
-1. Deixe visível apenas o conteúdo que deseja analisar. A tela inteira e o texto
-   dos aplicativos podem ser enviados ao provedor configurado, com cobrança.
-2. Escreva a tarefa, marque a autorização e clique em **Analisar tela**.
-   A janela minimiza durante a análise e volta ao final com a resposta.
-3. Para interromper, pressione Esc duas vezes ou restaure a janela e clique em
-   **Parar**. A janela também encerra a tarefa ao fechar.
+### Conversa contínua na versão 1.3
 
-O cliente usa o modo de simulação. A interface usa o provedor e as variáveis
-de ambiente do Freefall e não grava um histórico próprio. Quando um destinatário
+- **Só texto** é o modo inicial. Escreva e clique em **Enviar** ou use
+  Ctrl + Enter. A interface envia a pergunta e até seis pares de perguntas
+  e respostas anteriores, inclusive descrições da tela, diretamente ao
+  OpenRouter (anthropic/claude-haiku-5.5), usando OPENROUTER_API_KEY.
+  Esse modo não captura a tela. O provedor pode cobrar pelo uso.
+- Para analisar o que está visível, marque **Analisar tela**, oculte dados
+  sensíveis, autorize e clique em **Analisar tela**. O cliente original faz
+  uma tarefa independente em simulação com o provedor configurado. A tela
+  inteira, a tarefa e o texto dos aplicativos podem ser enviados. A janela
+  minimiza e volta ao modo de texto com a resposta.
+- **Parar** interrompe a execução local. Durante a captura, Esc duas vezes
+  também interrompe. Dados já enviados podem ter gerado custos.
+- **Nova conversa** ou fechar a janela descarta o histórico local em memória.
+  Isso não apaga dados que os provedores tenham recebido.
+
+Quando um destinatário
 ainda não foi autorizado, use o atalho original **Freefall** para conferir os
 destinatários e consentir no terminal. Feche as duas janelas antes de voltar.
 O botão de autorização da interface não substitui a autorização do cliente.
