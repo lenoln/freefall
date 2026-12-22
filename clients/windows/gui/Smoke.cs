@@ -45,11 +45,25 @@ internal sealed partial class Freefall
         if (!send.Enabled || consent.Visible) throw new Exception("Text mode");
         var json = new DataContractJsonSerializer(typeof(Payload));
         var body = (Payload)json.ReadObject(new MemoryStream(BuildBody(task.Text)));
-        if (body.messages.Count != 4 || body.messages[2].content != "Olá!" ||
+        if (body.messages.Count != 4 || body.messages[2].content != "[Análise de tela 1]\nOlá!" ||
             body.messages[3].content != task.Text) throw new Exception("Lost context");
+        ClearChat();
+        Record("O que está na minha tela?", "Um cavalo em uma floresta.", true, true);
+        body = (Payload)json.ReadObject(new MemoryStream(BuildBody("Pode me explicar melhor?")));
+        if (!body.messages[0].content.Contains("módulo visual") || body.messages[0].content.Contains("cavalo") ||
+            body.messages[2].content != "[Análise de tela 1]\nUm cavalo em uma floresta." ||
+            body.messages[3].content != "Pode me explicar melhor?") throw new Exception("Screen follow-up");
+        Record("E depois?", "Texto comum", true, false);
+        Record("O que mudou?", "Uma planilha.", true, true);
+        body = (Payload)json.ReadObject(new MemoryStream(BuildBody("Explique")));
+        if (!body.messages[0].content.Contains("mais recente é [Análise de tela 2]") ||
+            body.messages[4].content != "Texto comum" || !body.messages[6].content.StartsWith("[Análise de tela 2]"))
+            throw new Exception("Screen ordering");
         var sample = "{\"choices\":[{\"message\":{\"content\":\"Resposta!\",\"role\":\"assistant\"}}]}";
         if (Decode(new MemoryStream(Encoding.UTF8.GetBytes(sample))) != "Resposta!") throw new Exception("JSON");
         for (int i = 0; i < 7; i++) Record("Pergunta " + i, "Resposta", true, false);
+        if (Encoding.UTF8.GetString(BuildBody("Teste")).Contains("módulo visual"))
+            throw new Exception("Expired screen context");
         if (history.Count != 12 || history[0].content != "Pergunta 1") throw new Exception("History bound");
         Record("falha", "erro", false, false);
         if (history[0].content != "Pergunta 1") throw new Exception("Error in history");
