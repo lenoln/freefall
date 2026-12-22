@@ -256,7 +256,9 @@ $Body = $LicenseText.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}') -r
 # Compile the optional Portuguese desktop entry with the Windows .NET Framework.
 $Compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $Gui = Join-Path $Stage 'Freefall-PT.exe'
-& $Compiler /nologo /noconfig /codepage:65001 /target:winexe /platform:x64 /optimize+ /reference:System.dll /reference:System.Core.dll /reference:System.Security.dll /reference:System.Runtime.Serialization.dll /reference:System.Xml.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll "/out:$Gui" (Join-Path $Root 'clients\windows\gui\Freefall.cs') (Join-Path $Root 'clients\windows\gui\Conversation.cs')
+$Speech = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\System.Speech.dll'
+if (!(Test-Path $Speech)) { $Speech = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Speech\v4.0_4.0.0.0__31bf3856ad364e35\System.Speech.dll' }
+& $Compiler /nologo /noconfig /codepage:65001 /target:winexe /platform:x64 /optimize+ /reference:System.dll /reference:System.Core.dll "/reference:$Speech" /reference:System.Security.dll /reference:System.Runtime.Serialization.dll /reference:System.Xml.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll "/out:$Gui" (Join-Path $Root 'clients\windows\gui\Freefall.cs') (Join-Path $Root 'clients\windows\gui\Conversation.cs') (Join-Path $Root 'clients\windows\gui\Assistant.cs')
 if ($LASTEXITCODE -ne 0) { throw "Freefall PT compilation failed" }
 
 # Nothing in the package may name the checkout or the stage folder: fail the

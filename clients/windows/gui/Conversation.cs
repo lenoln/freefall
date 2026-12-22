@@ -32,7 +32,7 @@ internal sealed partial class Freefall
 
     void LayoutChat()
     {
-        Text = "Freefall PT 2.0";
+        Text = "Freefall PT 2.1";
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10);
         AutoScaleDimensions = new SizeF(96, 96);
@@ -47,7 +47,7 @@ internal sealed partial class Freefall
         var logo = new Label { Font = new Font("Segoe UI", 18, FontStyle.Bold) };
         Place(logo, "Freefall", 20, 16, 142, 42);
         var version = new Label { ForeColor = Mist };
-        Place(version, "PT  2.0", 151, 27, 72, 26);
+        Place(version, "PT  2.1", 151, 27, 72, 26);
         Place(reset, "+   Nova conversa", 16, 74, 196, 42);
         var section = new Label { ForeColor = Mist, Font = tag };
         Place(section, "CONVERSAS SALVAS", 20, 146, 198, 26);
@@ -78,7 +78,7 @@ internal sealed partial class Freefall
         remove.Anchor = storage.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
         state.Font = bold;
         state.ForeColor = Teal;
-        Place(state, "Só texto  •  OpenRouter", 254, 20, 376, 32);
+        Place(state, "Só texto  •  OpenRouter", 254, 20, 306, 32);
         Place(save, "Salvar neste computador", 696, 16, 222, 32);
         save.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         reply.ReadOnly = true;
@@ -93,8 +93,6 @@ internal sealed partial class Freefall
         transcript.Controls.Add(reply);
         reply.Dock = DockStyle.Fill;
         Place(screen, "Analisar tela", 254, 388, 164, 30);
-        var tip = new Label { TextAlign = ContentAlignment.MiddleRight };
-        Place(tip, "Ctrl + Enter para enviar", 452, 388, 460, 30);
         task.Multiline = true;
         task.ScrollBars = ScrollBars.Vertical;
         task.MaxLength = 4000;
@@ -114,7 +112,7 @@ internal sealed partial class Freefall
             b.ForeColor = b == stop ? Ink : Color.White;
             b.Font = tag;
         }
-        foreach (Control c in new Control[] { task, consent, notice, tip })
+        foreach (Control c in new Control[] { task, consent, notice })
             c.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
         screen.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
         send.Anchor = stop.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
@@ -123,7 +121,6 @@ internal sealed partial class Freefall
             consent.Checked = false;
             consent.Visible = screen.Checked;
             notice.Visible = !screen.Checked;
-            tip.Text = screen.Checked ? "Simulação  •  Esc duas vezes para parar" : "Ctrl + Enter para enviar";
             state.Text = screen.Checked ? "Tela inteira  •  Simulação" : "Só texto  •  OpenRouter";
             send.Text = screen.Checked ? "Analisar tela" : "Enviar";
             UpdateButtons();
@@ -299,6 +296,7 @@ internal sealed partial class Freefall
 
     void ResetView()
     {
+        Silence();
         file = null;
         turns.Clear();
         history.Clear();

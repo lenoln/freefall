@@ -272,7 +272,35 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
-### Conversas na versão 2.0
+### Voz e acesso rápido na versão 2.1
+
+- Use **Ctrl + Alt + F** para restaurar e focar o Freefall enquanto ele estiver
+  aberto e ocioso. A janela indica se outro programa já reservou o atalho.
+  O atalho não inicia a gravação nem o compartilhamento.
+- **Flutuante** mostra uma barra móvel com Abrir, Ditar e Ouvir. Pode ficar
+  atrás de jogos em tela cheia exclusiva. Prefira janela sem bordas.
+- **Ditar** tenta reconhecer uma frase com o microfone padrão e o mecanismo
+  local de ditado do Windows em português (preferência por pt-BR).
+  Revise a transcrição e envie com Ctrl + Enter. **Cancelar** interrompe.
+  Sem reconhecedor SAPI compatível, use **Win + H** no campo de mensagem
+  com teclado português. O ditado do Windows pode enviar áudio à Microsoft.
+- **Ouvir** lê a última resposta. **Ler respostas** ativa a leitura automática
+  nesta sessão. **Silenciar** para a reprodução. É preciso ter uma voz em
+  português compatível com System.Speech instalada no Windows.
+
+### Seleção de monitor
+
+Ative **Analisar tela** e escolha a origem antes de autorizar.
+
+- **Freefall** mantém o fluxo original do cliente na tela principal.
+- **Foto** captura um único monitor em Windows 10 (1703 ou superior) ou 11.
+  A prévia mostra a imagem local. Confira a tela e confirme o envio ao
+  OpenRouter, ou cancele. Apenas a pergunta e o JPEG seguem para o modelo,
+  sem o histórico. A imagem não é gravada no histórico. Proteções do Windows
+  ou do jogo podem deixar a captura preta. A troca de monitor exige nova
+  autorização e o modelo pode cobrar pelo uso de imagem.
+
+### Conversas
 
 - **Só texto** é o modo inicial. Escreva e clique em **Enviar** ou use
   Ctrl + Enter. A interface envia a pergunta e até seis pares de perguntas
@@ -307,5 +335,5 @@ ainda não foi autorizado, use o atalho original **Freefall** para conferir os
 destinatários e consentir no terminal. Feche as duas janelas antes de voltar.
 O botão de autorização da interface não substitui a autorização do cliente.
 
-The Windows MSI build compiles gui/Freefall.cs and gui/Conversation.cs with the .NET Framework compiler.
+The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs and gui/Conversation.cs with the .NET Framework compiler.
 Smoke.cs is test-only and runs a fake subprocess without capturing a desktop.

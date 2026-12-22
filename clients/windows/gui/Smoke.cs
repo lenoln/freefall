@@ -10,8 +10,52 @@ internal sealed partial class Freefall
 {
     internal Freefall(string fake, string directory) : this(directory) { client = fake; }
 
+    sealed class FakeVoice : ISpeech
+    {
+        public string spoken;
+        public Action<string> recognized;
+        public void Read(string text, Action finished) { spoken = text; }
+        public void StartDictation(Action<string> finished) { recognized = finished; }
+        public void StopReading() { spoken = null; }
+        public void StopDictation() { recognized = null; }
+        public void Dispose() {}
+    }
+
+    void CheckAssistant()
+    {
+        var fake = new FakeVoice();
+        speech = fake;
+        floating.Checked = true;
+        if (!palette.Visible || !palette.TopMost) throw new Exception("Palette");
+        floating.Checked = false;
+        screen.Checked = true;
+        consent.Checked = true;
+        displays.SelectedIndex = 1;
+        if (consent.Checked || SelectedMonitor() == null || send.Enabled) throw new Exception("Monitor consent");
+        Dictate();
+        if (!recording || send.Enabled || task.Enabled) throw new Exception("Mic state");
+        fake.recognized("Qual o preço?");
+        if (task.Text != "Qual o preço?" || send.Enabled || recording) throw new Exception("Dictation review");
+        Dictate();
+        Dictate();
+        if (recording || fake.recognized != null) throw new Exception("Cancel dictation");
+        save.Checked = false;
+        autoRead.Checked = true;
+        Record(task.Text, "**Dois** reais", true, true);
+        if (fake.spoken != "Dois reais" || !speaking) throw new Exception("Speech");
+        autoRead.Checked = false;
+        if (fake.spoken != null || speaking) throw new Exception("Stop reading");
+        var bytes = PhotoBody("Meu monitor", new byte[] { 1, 2, 3 });
+        var photo = (PhotoRequest)new DataContractJsonSerializer(typeof(PhotoRequest)).ReadObject(new MemoryStream(bytes));
+        if (photo.image != "AQID" || photo.question != "Meu monitor" ||
+            Encoding.UTF8.GetString(bytes).Contains("reais")) throw new Exception("Photo isolation");
+        ClearChat();
+        save.Checked = true;
+    }
+
     internal async Task Check()
     {
+        CheckAssistant();
         if (!ChatFailure(13, "").Contains("certificado") || !ChatFailure(16, "401").Contains("chave") ||
             !ChatFailure(16, "402").Contains("créditos") || ChatFailure(16, "private").Contains("private"))
             throw new Exception("Chat diagnostics");
