@@ -60,7 +60,7 @@ internal sealed partial class Freefall
 
     sealed partial class VoicePanel : Form
     {
-        enum Phase { Setup, Ready, Listening, Waiting, Sending, Speaking, Closed }
+        enum Phase { Setup, Ready, Listening, Waiting, Sending, Speaking, Resuming, Closed }
         readonly Freefall host;
         Func<string, Bitmap> captureImage = Snapshot;
         Func<byte[], VoicePanel, string, System.Threading.Tasks.Task> transmit;
@@ -74,7 +74,9 @@ internal sealed partial class Freefall
         Phase phase;
         int generation;
         MonitorChoice target;
-        bool local;
+        bool local, startPending;
+        readonly CheckBox continuous = new CheckBox();
+        Func<bool> launchDictation;
         bool read = true;
         readonly CheckBox agree = new CheckBox();
         readonly Label keyLabel = new Label();
@@ -82,8 +84,9 @@ internal sealed partial class Freefall
         public VoicePanel(Freefall owner)
         {
             host = owner;
+            launchDictation = LaunchWindowsDictation;
             transmit = owner.Chat;
-            Text = "Freefall PT 2.2   •   Voz";
+            Text = "Freefall PT 2.3   •   Voz";
             Font = owner.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -92,7 +95,7 @@ internal sealed partial class Freefall
             KeyPreview = true;
             BackColor = Night;
             ForeColor = Color.White;
-            ClientSize = new Size(484, 408);
+            ClientSize = new Size(484, 470);
             Add(status, "Conversa por voz", 18, 14, 448, 30);
             status.Font = owner.bold;
             Add(source, "", 18, 52, 448, 30);
@@ -111,19 +114,21 @@ internal sealed partial class Freefall
             input.Items.Add("Win + H • ditado do Windows");
             input.Items.Add("Microfone local • uma frase por vez");
             input.SelectedIndex = 0;
-            Add(details, "", 18, 136, 448, 130);
+            Add(continuous, "Conversa contínua • voltar a ouvir após cada resposta", 18, 130, 448, 36);
+            continuous.CheckedChanged += delegate { ExplainSession(); };
+            Add(details, "", 18, 174, 448, 154);
             details.ForeColor = Mist;
-            Add(agree, "", 18, 266, 448, 68);
+            Add(agree, "", 18, 328, 448, 68);
 
             words.Multiline = true;
             words.MaxLength = 4000;
             words.ScrollBars = ScrollBars.Vertical;
             words.AccessibleName = "Pergunta com envio automático";
             Add(keyLabel, owner.voiceKeyRegistered ? "Ctrl + Alt + V para iniciar ou parar uma pergunta" :
-                "Atalho indisponível • use os botões", 18, 342, 448, 26);
+                "Atalho indisponível • use os botões", 18, 404, 448, 26);
             keyLabel.ForeColor = Mist;
-            Add(action, "Iniciar", 18, 364, 216, 38);
-            Add(end, "Fechar", 250, 364, 216, 38);
+            Add(action, "Iniciar", 18, 426, 216, 38);
+            Add(end, "Fechar", 250, 426, 216, 38);
             foreach (var button in new Button[] {action, end}) {
                 button.FlatStyle = FlatStyle.Flat;
                 button.FlatAppearance.BorderSize = 0;
@@ -173,6 +178,9 @@ internal sealed partial class Freefall
             details.Text = (input.SelectedIndex == 0 ?
                 "Use Win + H. A Microsoft pode receber áudio. Qualquer texto digitado, colado ou ditado será enviado após 3 segundos sem edição. Pare o ditado pelo Windows." :
                 "O microfone local ouve uma frase por pergunta. Ao reconhecer a fala, aguarda 3 segundos antes do envio.") +
+                (continuous.Checked ? (input.SelectedIndex == 0 ?
+                    " O Freefall acionará Win + H no campo em foco ao iniciar e após a leitura." :
+                    " O microfone será reativado automaticamente após cada leitura.") : "") +
                 " As respostas serão lidas em voz alta. Pode haver cobrança." +
                 (host.save.Checked ? " O histórico local guarda o texto." : " Conversa temporária.");
         }
@@ -182,7 +190,8 @@ internal sealed partial class Freefall
             if (phase != Phase.Setup || !agree.Checked) return;
             target = source.SelectedItem as MonitorChoice;
             local = input.SelectedIndex == 1;
-            source.Visible = input.Visible = agree.Visible = false;
+            source.Visible = input.Visible = agree.Visible = continuous.Visible = false;
+            if (continuous.Checked) Text += " contínua";
             Add(words, "", 18, 84, 448, 88);
             details.SetBounds(18, 46, 448, 34);
             keyLabel.Top = 182;
@@ -203,17 +212,76 @@ internal sealed partial class Freefall
             if (phase == Phase.Setup) return;
             if (phase != Phase.Ready) { CancelTurn(); return; }
             if (host.active != null) return;
+            BeginTurn();
+        }
+
+        // Win+H has no supported completion notification. Request it once per
+        // turn, only in our own focused edit control, and never retry blindly.
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 40)]
+        struct KeyboardInput
+        {
+            [System.Runtime.InteropServices.FieldOffset(0)] public uint type;
+            [System.Runtime.InteropServices.FieldOffset(8)] public ushort key;
+            [System.Runtime.InteropServices.FieldOffset(12)] public uint flags;
+
+            public KeyboardInput(Keys code, bool release) : this()
+            {
+                type = 1;
+                key = (ushort)code;
+                flags = release ? 2u : 0u;
+                if (code == Keys.LWin) flags |= 1;
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern uint SendInput(uint count, KeyboardInput[] inputs, int size);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern IntPtr GetForegroundWindow();
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern short GetAsyncKeyState(int key);
+
+        bool LaunchWindowsDictation()
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT || IntPtr.Size != 8 ||
+                !words.Focused || words.ReadOnly || !Visible || GetForegroundWindow() != Handle) return false;
+            foreach (Keys key in new[] { Keys.ShiftKey, Keys.Menu, Keys.ControlKey, Keys.LWin, Keys.RWin, Keys.H })
+                if (GetAsyncKeyState((int)key) < 0) return false;
+            var keys = new[] { new KeyboardInput(Keys.LWin, false), new KeyboardInput(Keys.H, false),
+                new KeyboardInput(Keys.H, true), new KeyboardInput(Keys.LWin, true) };
+            if (GetForegroundWindow() != Handle || !words.Focused) return false;
+            return SendInput(4, keys, 40) == 4;
+        }
+
+        void PlaybackEnded(int turn)
+        {
+            if (generation != turn || phase != Phase.Speaking) return;
+            if (!continuous.Checked) { Ready("Pronto para outra pergunta"); return; }
+            phase = Phase.Resuming;
+            status.Text = "Retomando em 1 s • Esc encerra a sessão";
+            action.Text = "Pausar";
+            elapsed.Restart();
+            timer.Start();
+        }
+
+        void BeginTurn()
+        {
+            if (host.active != null || !Visible || WindowState == FormWindowState.Minimized ||
+                (!local && continuous.Checked && !ContainsFocus)) {
+                Ready("Pausado • volte ao painel para continuar");
+                return;
+            }
             int turn = ++generation;
             words.Clear();
             phase = Phase.Listening;
-            action.Text = "Cancelar pergunta";
+            action.Text = continuous.Checked ? "Pausar" : "Cancelar pergunta";
             words.ReadOnly = local;
             status.ForeColor = Color.Salmon;
             elapsed.Restart();
             timer.Start();
             if (!local) {
-                status.Text = "Pressione Win + H e fale • envio automático";
+                status.Text = continuous.Checked ? "Preparando ditado…" : "Pressione Win + H e fale • envio automático";
                 words.Focus();
+                startPending = continuous.Checked;
                 return;
             }
             status.Text = "● Microfone ligado • fale uma frase";
@@ -233,6 +301,7 @@ internal sealed partial class Freefall
 
         void Changed()
         {
+            startPending = false;
             phase = String.IsNullOrWhiteSpace(words.Text) ? Phase.Listening : Phase.Waiting;
             elapsed.Restart();
             TickSession();
@@ -240,9 +309,17 @@ internal sealed partial class Freefall
 
         void TickSession()
         {
+            if (phase == Phase.Resuming) {
+                if (elapsed.ElapsedMilliseconds >= 1000) BeginTurn();
+                return;
+            }
             if (phase == Phase.Listening) {
-                if (elapsed.ElapsedMilliseconds >= 60000) CancelTurn();
-                else if (!local) status.Text = "Pressione Win + H e fale • envio automático";
+                if (elapsed.ElapsedMilliseconds >= 60000) { CancelTurn(); return; }
+                if (startPending && elapsed.ElapsedMilliseconds >= 450) {
+                    startPending = false;
+                    if (!launchDictation()) { Ready("Pausado • selecione Nova pergunta"); return; }
+                    status.Text = "Win + H solicitado • confira o microfone";
+                }
                 return;
             }
             if (phase != Phase.Waiting) return;
@@ -263,6 +340,7 @@ internal sealed partial class Freefall
             phase = Phase.Sending;
             timer.Stop();
             words.ReadOnly = true;
+            action.Focus();
             status.Text = target == null ? "Enviando texto…" : "● Capturando " + target.device;
             byte[] photo = null;
             if (target != null) {
@@ -301,7 +379,7 @@ internal sealed partial class Freefall
             try {
                 if (host.speech == null) host.speech = CreateSpeech();
                 host.speech.Read(Regex.Replace(answer, @"[`*#]", ""), delegate {
-                    if (generation == turn && phase == Phase.Speaking) Ready("Pronto para outra pergunta");
+                    PlaybackEnded(turn);
                 });
             } catch {
                 read = false;
@@ -313,6 +391,7 @@ internal sealed partial class Freefall
         {
             timer.Stop();
             phase = Phase.Ready;
+            startPending = false;
             words.ReadOnly = true;
             status.Text = text;
             status.ForeColor = Color.Aquamarine;

@@ -13,8 +13,9 @@ internal sealed partial class Freefall
     sealed class FakeVoice : ISpeech
     {
         public string spoken;
+        public Action completed;
         public Action<string> recognized;
-        public void Read(string text, Action finished) { spoken = text; }
+        public void Read(string text, Action finished) { spoken = text; completed = finished; }
         public void StartDictation(Action<string> finished) { recognized = finished; }
         public void StopReading() { spoken = null; }
         public void StopDictation() { recognized = null; }
@@ -59,6 +60,39 @@ internal sealed partial class Freefall
             Close();
             await Task.Delay(400);
             if (photos != 1 || sends != 1) throw new Exception("Late capture");
+        }
+
+        public async Task CheckContinuous(FakeVoice mic, bool useLocal)
+        {
+            int requests = 0, sent = 0;
+            launchDictation = delegate { requests++; return true; };
+            transmit = delegate(byte[] image, VoicePanel panel, string question) {
+                if (image != null || question != "Pergunta " + (++sent)) throw new Exception("Repeated prompt");
+                panel.Result("Resposta", true);
+                return Task.FromResult(0);
+            };
+            input.SelectedIndex = useLocal ? 1 : 0;
+            agree.Checked = true;
+            continuous.Checked = true;
+            if (agree.Checked) throw new Exception("Permission not reset");
+            agree.Checked = true;
+            Authorize();
+            for (int n = 1; n <= 2; n++) {
+                await Task.Delay(800);
+                if (phase != Phase.Listening || words.TextLength != 0 || requests != (useLocal ? 0 : n))
+                    throw new Exception("Rearm failed: " + phase + " / " + requests + " / " + status.Text);
+                if (useLocal) mic.recognized("Pergunta " + n);
+                else words.Text = "Pergunta " + n;
+                Submit();
+                if (phase != Phase.Speaking || sent != n) throw new Exception("No response");
+                mic.completed();
+                if (phase != Phase.Resuming) throw new Exception("No delay after playback");
+                if (n == 2) Toggle();
+                await Task.Delay(1300);
+            }
+            if (sent != 2 || phase != Phase.Ready || requests != (useLocal ? 0 : 2))
+                throw new Exception("Reactivated after pause");
+            Close();
         }
 
         public async Task CheckWindowsDictation()
@@ -125,6 +159,10 @@ internal sealed partial class Freefall
         if (session != null || !Visible) throw new Exception("Session cleanup");
         StartSession();
         await session.CheckWindowsDictation();
+        StartSession();
+        await session.CheckContinuous((FakeVoice)speech, false);
+        StartSession();
+        await session.CheckContinuous((FakeVoice)speech, true);
         if (!ChatFailure(13, "").Contains("certificado") || !ChatFailure(16, "401").Contains("chave") ||
             !ChatFailure(16, "402").Contains("créditos") || ChatFailure(16, "private").Contains("private"))
             throw new Exception("Chat diagnostics");
