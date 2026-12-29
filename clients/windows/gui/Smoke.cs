@@ -16,7 +16,9 @@ internal sealed partial class Freefall
         public Action completed;
         public Action<string> recognized;
         public void Read(string text, Action finished) { spoken = text; completed = finished; }
-        public void StartDictation(Action<string> finished) { recognized = finished; }
+        public void StartDictation(Action<string> progress, Action<string> finished) { recognized = finished; }
+        public string Problem { get { return null; } }
+        public void Warm() {}
         public void StopReading() { spoken = null; }
         public void StopDictation() { recognized = null; }
         public void Dispose() {}
@@ -123,6 +125,42 @@ internal sealed partial class Freefall
             if (sends != 1 || phase != Phase.Speaking) throw new Exception("Single automatic send");
             Close();
         }
+    }
+
+    async Task CheckLocalVoice()
+    {
+        if (LocalVoiceReady) throw new Exception("Voice without the installed Python");
+        var start = VoiceProcess(client, "dictation");
+        if (start.EnvironmentVariables.ContainsKey("OPENROUTER_API_KEY")) throw new Exception("Key given to the voice process");
+        var seen = new System.Collections.Generic.List<string>();
+        using (var local = new LocalDictation(start)) {
+            Func<Task<string>> ask = async delegate {
+                var answer = new TaskCompletionSource<string>();
+                local.Start(delegate(string text) { seen.Add(text); }, delegate(string text) { answer.TrySetResult(text); });
+                if (await Task.WhenAny(answer.Task, Task.Delay(15000)) != answer.Task) throw new Exception("No dictation answer");
+                return answer.Task.Result;
+            };
+            if (await ask() != "Onde fica o baú?" || local.Problem != null) throw new Exception("Local dictation");
+            if (seen.Count != 3 || !seen[1].Contains("Microfone ligado") || !seen[2].Contains("Transcrevendo"))
+                throw new Exception("Dictation progress: " + String.Join(" / ", seen));
+            if (await ask() != "" || local.Problem != null) throw new Exception("Silence");
+            if (await ask() != null || !local.Problem.Contains("bloqueado")) throw new Exception("Muted microphone");
+            bool late = false;
+            local.Start(delegate {}, delegate { late = true; }); // Turn 4 answers only after its cancel.
+            local.Stop();
+            await Task.Delay(700);
+            if (late) throw new Exception("Answer after the cancel");
+            if (await ask() != null || !local.Problem.Contains("parou")) throw new Exception("Worker crash");
+            if (await ask() != "Onde fica o baú?") throw new Exception("Worker restart");
+        }
+        string text2 = "";
+        bool? done = null;
+        using (var install = new VoiceInstall(VoiceProcess(client, "install"),
+            delegate(string text) { text2 += text + "|"; }, delegate(bool ok) { done = ok; })) {
+            install.Start();
+            for (int n = 0; n < 100 && done == null; n++) await Task.Delay(100);
+        }
+        if (done != true || !text2.Contains("42%")) throw new Exception("Voice download: " + text2);
     }
 
     void CheckAssistant()
@@ -279,6 +317,7 @@ internal sealed partial class Freefall
         CheckSettings();
         CheckAssistant();
         await CheckActions();
+        await CheckLocalVoice();
         StartSession();
         await session.CheckSession((FakeVoice)speech);
         if (session != null || !Visible) throw new Exception("Session cleanup");
@@ -410,11 +449,39 @@ class Smoke
         return 0;
     }
 
+    // The stdin and stdout side of src/freefall/audio/dictation.py.
+    static int Dictating()
+    {
+        string line;
+        int count = 0;
+        while ((line = Console.ReadLine()) != null) {
+            if (line == "cancel") { Console.WriteLine("{\"turn\": 4, \"event\": \"text\", \"text\": \"tarde\"}"); continue; }
+            if (!line.StartsWith("start ", StringComparison.Ordinal)) continue; // Like the real one.
+            string turn = "{\"turn\": " + line.Substring(6) + ", \"event\": ";
+            switch (++count) {
+                case 1:
+                    Console.WriteLine(turn + "\"listening\"}");
+                    Console.WriteLine(turn + "\"heard\"}");
+                    Console.WriteLine(turn + "\"text\", \"text\": \"Onde fica o ba\\u00fa?\"}");
+                    break;
+                case 2: Console.WriteLine(turn + "\"text\", \"text\": \"\"}"); break;
+                case 3: Console.WriteLine(turn + "\"error\", \"code\": \"muted\"}"); break;
+                case 5: return 1;
+            }
+        }
+        return 0;
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
         if (args.Length > 0) {
             if (args.Length > 1 && args[1] == "background") return Acting(args);
+            if (args.Length == 1 && args[0] == "dictation") return Dictating();
+            if (args.Length == 1 && args[0] == "install") {
+                Console.WriteLine("progress 0.42\nprogress 1.00\nready");
+                return 0;
+            }
             if (args.Length != 4 || args[0] != "--mode" || args[1] != "dry-run" || args[2] != "--text") return 2;
             if (args[3] == "wait") System.Threading.Thread.Sleep(10000);
             if (args[3] != Example) return 3;

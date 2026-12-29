@@ -310,6 +310,25 @@ Alguns aplicativos não aceitam entrada em segundo plano, e atalhos com Ctrl, Al
 ou Win não funcionam nesse modo. O Freefall não age no Windows Terminal nem na
 própria janela dele.
 
+### Voz local
+
+O Freefall reconhece português neste computador, sem Win + H.
+
+1. Abra **IA e configurações → Voz e jogo** e clique em **Baixar**. O modelo
+   (Parakeet v3, 670 MB) vem do Hugging Face uma única vez e cada arquivo é
+   conferido por SHA-256. Fica em `%USERPROFILE%\.freefall\models`. **Remover**
+   apaga o modelo.
+2. **Ditar** e a opção **Voz local** do **Modo de voz** passam a usar o modelo.
+   O microfone abre quando a janela mostra **Microfone ligado** e fecha quando
+   a frase termina (1 segundo de silêncio), após 8 segundos sem fala ou ao cancelar.
+
+O áudio é transcrito na memória, no processador, sem usar a placa de vídeo. Não
+é gravado nem enviado. O texto segue para o provedor escolhido, como uma
+pergunta digitada. O modelo ocupa memória do primeiro uso até fechar o Freefall.
+Use fone de ouvido durante o jogo: o som das caixas entra no microfone e pode
+virar texto ou atrasar o fim da frase. Se aparecer o aviso do Visual C++,
+instale o Visual C++ Redistributable x64 da Microsoft.
+
 ### Voz e desempenho do Ollama na versão 2.6
 
 O texto aparece durante a geração. No modo de voz ou com **Ler respostas**
@@ -392,7 +411,7 @@ transcrições, envios e custos. Para testar, comece com **Só texto**.
   A solicitação depende do foco e da disponibilidade do recurso no Windows.
   Se o painel perder o foco, a retomada pode pausar. Confira o microfone no
   painel do Windows. Caso ele não abra, pressione Win + H manualmente.
-- **Microfone local**. Com um reconhecedor de português compatível, a próxima
+- **Voz local**. A próxima
   escuta começa cerca de um segundo após o fim da leitura, inclusive com
   outro aplicativo em foco.
 - Para pausar, use **Ctrl + Alt + V** ou o botão da pergunta. Para sair, use
@@ -409,13 +428,13 @@ transcrições, envios e custos. Para testar, comece com **Só texto**.
    inteira desse monitor e a pergunta ao provedor selecionado por envio, sem prévia.
    O painel pode aparecer na foto. Oculte dados privados antes de começar.
    Em Só texto, a pergunta pode incluir até seis trocas de contexto.
-3. Selecione **Win + H** ou **Microfone local**, confira o aviso, marque a
+3. Selecione **Win + H** ou **Voz local**, confira o aviso, marque a
    autorização e clique em **Iniciar**. A autorização vale só nesta sessão.
 4. No modo Win + H manual, pressione **Win + H** no painel e fale. O programa não
    controla o microfone do Windows. Pare o ditado no Windows após falar.
    Qualquer texto no campo, inclusive colado ou digitado, dispara o envio
    após três segundos sem edição. Uma pausa longa pode enviar uma frase
-   incompleta. No modo local, o reconhecedor português do Windows sinaliza
+   incompleta. No modo local, o reconhecedor sinaliza
    o fim de uma frase antes da contagem. Sem fala, a espera expira.
 5. Use **Ctrl + Alt + V** para cancelar durante a contagem, interromper uma
    resposta ou, quando o painel estiver pronto, iniciar outra pergunta.
@@ -432,10 +451,10 @@ transcrições, envios e custos. Para testar, comece com **Só texto**.
   O atalho não inicia a gravação nem o compartilhamento.
 - **Flutuante** mostra uma barra móvel com Abrir, Ditar e Ouvir. Pode ficar
   atrás de jogos em tela cheia exclusiva. Prefira janela sem bordas.
-- **Ditar** tenta reconhecer uma frase com o microfone padrão e o mecanismo
-  local de ditado do Windows em português (preferência por pt-BR).
+- **Ditar** reconhece uma frase com o microfone padrão e a voz local. Sem o
+  modelo baixado, tenta o reconhecedor antigo do Windows em português.
   Revise a transcrição e envie com Ctrl + Enter. **Cancelar** interrompe.
-  Sem reconhecedor SAPI compatível, use **Win + H** no campo de mensagem
+  Sem nenhum dos dois, use **Win + H** no campo de mensagem
   com teclado português. O ditado do Windows pode enviar áudio à Microsoft.
 - **Ouvir** lê a última resposta. **Ler respostas** ativa a leitura automática
   nesta sessão. **Silenciar** para a reprodução. É preciso ter uma voz em
@@ -488,5 +507,5 @@ ainda não foi autorizado, use o atalho original **Freefall** para conferir os
 destinatários e consentir no terminal. Feche as duas janelas antes de voltar.
 O botão de autorização da interface não substitui a autorização do cliente.
 
-The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs, gui/Conversation.cs, gui/VoiceSession.cs, gui/Settings.cs and gui/Actions.cs with the .NET Framework compiler.
+The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs, gui/Conversation.cs, gui/VoiceSession.cs, gui/Settings.cs, gui/LocalVoice.cs and gui/Actions.cs with the .NET Framework compiler.
 Smoke.cs is test-only and runs a fake subprocess without capturing a desktop.

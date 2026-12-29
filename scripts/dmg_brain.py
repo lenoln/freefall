@@ -54,9 +54,12 @@ RUNTIME_URL = (
 
 LOCK = ROOT / "scripts" / "brain-lock.txt"  # every wheel the brain installs, by SHA-256
 # The Windows MSI's brain (clients/windows/packaging/build-msi.ps1): base
-# dependencies only, for the python.org embeddable Python's minor version.
+# dependencies and WINDOWS_EXTRAS, for the python.org embeddable Python's minor version.
 WINDOWS_LOCK = ROOT / "scripts" / "brain-lock-windows.txt"
 WINDOWS_PY_MINOR = "3.13"
+# What the MSI adds to the base dependencies: on-device speech and the
+# microphone, for Freefall PT's dictation (src/freefall/audio/dictation.py).
+WINDOWS_EXTRAS = ("local-stt", "voice")
 INDEX_URL = "https://pypi.org/simple"
 BRAIN_DIR = "Contents/Resources/brain"  # inside Freefall.app
 PY_REL = "python/bin/python3"  # inside BRAIN_DIR; BrainLaunch.swift uses the same path
@@ -244,7 +247,7 @@ def check_lock(lock: dict[str, tuple[str, list[str]]], pins: dict[str, str], nam
 # the extras it ships, and the Python minor version it installs into.
 TARGETS = {
     "macos": (LOCK, "aarch64-apple-darwin", "darwin", BRAIN_EXTRAS, PY_MINOR),
-    "windows": (WINDOWS_LOCK, "x86_64-pc-windows-msvc", "win32", (), WINDOWS_PY_MINOR),
+    "windows": (WINDOWS_LOCK, "x86_64-pc-windows-msvc", "win32", WINDOWS_EXTRAS, WINDOWS_PY_MINOR),
 }
 
 
