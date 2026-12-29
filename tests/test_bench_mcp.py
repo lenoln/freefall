@@ -38,9 +38,7 @@ def test_each_moment_has_one_owner(bench):
         ("model", 20.0, 30.0),  # another call
     ]
     got = bench.split(0.0, 10.0, spans)
-    assert got == dict(
-        model=2000, decider=1000, gate=1000, app=1000, brain=3000, mcp=2000, own=5000, freefall=6000, total=10000
-    )
+    assert got == dict(model=2000, decider=1000, gate=1000, app=1000, brain=3000, mcp=2000, own=5000, total=10000)
 
 
 def test_a_tool_is_not_excused_by_a_wait_it_does_not_have(bench):
@@ -51,7 +49,7 @@ def test_a_tool_is_not_excused_by_a_wait_it_does_not_have(bench):
 
 def test_the_table_leaves_out_warmups_and_failures(bench):
     def run(ms, **kw):
-        keys = ("total", "own", "mcp", "brain", "gate", "decider", "model", "app", "freefall")
+        keys = ("total", "own", "mcp", "brain", "gate", "decider", "model", "app")
         return {**{f"{k}_ms": ms for k in keys}, "ok": True, **kw}
 
     out = bench.table({"tasks": [run(900, warmup=True), run(10), run(10), run(1, ok=False)], "act": [run(300)]})

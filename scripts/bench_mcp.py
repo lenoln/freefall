@@ -60,9 +60,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_speed import HEADER, machine, pct  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGET_MS = 200  # the project's p95 goal, for what Freefall controls: own time and gate rules
+TARGET_MS = 200  # the project's p95 goal, for the whole call: model and decider included
 W, H = 1280, 800  # the brain's default max_edge
 BUTTON = (560, 360, 720, 400)
+FIELD = (560, 300, 720, 340)
 CENTER = ((BUTTON[0] + BUTTON[2]) // 2, (BUTTON[1] + BUTTON[3]) // 2)
 SEED_TASKS = 5  # finished tasks in the list while observe, tasks and task_status are timed
 WARMUP = 3  # calls per tool that are recorded apart: imports and first connections
@@ -73,6 +74,8 @@ WAITS = {
     "observe": ("app",),
     "decide": ("model", "app"),
     "act": ("decider", "gate", "app"),
+    "act_type": ("decider", "gate", "app"),
+    "act_scroll": ("decider", "gate", "app"),
     "point": PRIORITY,
     TASK_DONE: PRIORITY,
 }
@@ -99,7 +102,6 @@ def split(
         owner = next((k for k in PRIORITY if k in busy and k in waits), "brain" if "brain" in busy else "mcp")
         out[owner] += (b - a) * 1000
     out["own"] = out["brain"] + out["mcp"]
-    out["freefall"] = out["own"] + out["gate"]
     out["total"] = (end - start) * 1000
     return out
 
@@ -202,8 +204,9 @@ def picture(variant: int) -> bytes:
     d = ImageDraw.Draw(im)
     rng = random.Random(variant)
     for y in range(20, H - 20, 18):
-        if not BUTTON[1] - 20 < y < BUTTON[3] + 5:
+        if not FIELD[1] - 20 < y < BUTTON[3] + 5:
             d.text((40, y), " ".join(uuid.UUID(int=rng.getrandbits(128)).hex[:9] for _ in range(18)), fill=(30, 30, 30))
+    d.rectangle(FIELD, fill=(255, 255, 255), outline=(180, 180, 180))
     d.rectangle(BUTTON, fill=(60, 120, 255))
     d.text((BUTTON[0] + 50, BUTTON[1] + 14), "Refresh", fill=(255, 255, 255))
     buf = BytesIO()
@@ -245,9 +248,13 @@ class App:
     async def read_elements(self, seq: int) -> None:
         start = now()
         await asyncio.sleep(self.args.ax_ms / 1000)
-        x0, y0, x1, y1 = BUTTON
-        button = dict(n=1, role="AXButton", title="Refresh", id="refresh", x=x0, y=y0, w=x1 - x0, h=y1 - y0)
-        same = dict(unchanged=True) if self.table else dict(elements=[button])
+
+        def box(r):
+            return dict(x=r[0], y=r[1], w=r[2] - r[0], h=r[3] - r[1])
+
+        button = dict(n=1, role="AXButton", title="Refresh", id="refresh", **box(BUTTON))
+        field = dict(n=2, role="AXTextField", title="Search", id="search", **box(FIELD))
+        same = dict(unchanged=True) if self.table else dict(elements=[button, field])
         self.table = self.table or f"e{seq}"
         await self.event("ax.elements", table=self.table, frame_seq=seq, frame=[W, H], **same)
         self.spans.append(("app", start, now()))
@@ -396,7 +403,13 @@ def said(result: dict) -> str:
     return " ".join(c.get("text", "") for c in result.get("content", []))
 
 
-TOOLS = ("observe", "tasks", "task_status", "set_mode", "decide", "act", "point", "run_task", "stop")
+# act is a click, which waits for the decider. These two do not: the gate's
+# local rules are enough to type a plain line into an ordinary field, or scroll.
+ACTS = {
+    "act_type": ("type into a field", 'type #2 "hello"'),
+    "act_scroll": ("scroll", "scroll {} {} 0 -200".format(*CENTER)),
+}
+TOOLS = ("observe", "tasks", "task_status", "set_mode", "decide", "act", *ACTS, "point", "run_task", "stop")
 
 
 async def measure(args, tools: Tools, app: App, rng: random.Random) -> dict[str, list[dict]]:
@@ -436,6 +449,10 @@ async def measure(args, tools: Tools, app: App, rng: random.Random) -> dict[str,
         "set_mode": (lambda i: tools.call("set_mode", mode=modes[i % 2]), lambda r: "mode" in said(r)),
         "decide": (lambda i: tools.call("decide", questions=[question]), lambda r: "probability" in said(r)),
         "act": (lambda i: tools.call("act", lines=["click {} {}".format(*CENTER)]), lambda r: "(ok)" in said(r)),
+        **{
+            row: (lambda i, line=line: tools.call("act", lines=[line]), lambda r: "(ok)" in said(r))
+            for row, (_, line) in ACTS.items()
+        },
         "point": (
             lambda i: tools.call("point", instruction='Click the "Refresh" button'),
             lambda r: "pointer done" in said(r),
@@ -448,7 +465,7 @@ async def measure(args, tools: Tools, app: App, rng: random.Random) -> dict[str,
             start, end, result = await call(i)
             keep(name, start, end, not result.get("isError") and good(result), result)
             await pause()
-            if name in ("act", "point"):  # let the redraw and its element table arrive
+            if name in ("act", "point", *ACTS):  # let the redraw and its element table arrive
                 await asyncio.sleep((args.render_ms + args.ax_ms) / 1000)
         print(f"{name}: {len(out[name])} calls", flush=True)
 
@@ -597,7 +614,7 @@ COLUMNS = ("total", "own", "mcp", "brain", "gate", "decider", "model", "app")
 
 
 def table(results: dict[str, list[dict]]) -> str:
-    """p95 in ms (p50 too for total and own), and own + gate p95 against the goal."""
+    """p95 in ms (p50 too for total and own), and total p95 against the goal."""
     heads = {
         "total": "total p50 / p95",
         "own": "**own p50 / p95**",
@@ -608,7 +625,7 @@ def table(results: dict[str, list[dict]]) -> str:
         "model": "model (simulated)",
         "app": "app (simulated)",
     }
-    head = ["tool", *(heads[c] for c in COLUMNS), f"own + gate p95 < {TARGET_MS}", "ok"]
+    head = ["tool", *(heads[c] for c in COLUMNS), f"total p95 < {TARGET_MS}", "ok"]
     lines = ["| " + " | ".join(head) + " |", "|---|" + "---:|" * (len(head) - 1)]
     for row, runs in results.items():
         runs = [r for r in runs if not r.get("warmup")]
@@ -620,9 +637,11 @@ def table(results: dict[str, list[dict]]) -> str:
                 cells.append("-")
             else:
                 cells.append(f"{p50:.1f} / {p95:.1f}" if c in ("total", "own") else f"{p95:.1f}")
-        ours = pct([r["freefall_ms"] for r in good], 0.95)
-        verdict = "-" if ours is None else "yes" if ours < TARGET_MS else "NO"
+        total = pct([r["total_ms"] for r in good], 0.95)
+        verdict = "-" if total is None else "yes" if total < TARGET_MS else "NO"
         name = "run_task until the task ends" if row == TASK_DONE else f"freefall_{row}"
+        if row in ("act", *ACTS):
+            name = f"freefall_act: {ACTS[row][0] if row in ACTS else 'click'}"
         lines.append(f"| {name} | " + " | ".join(cells) + f" | {verdict} | {len(good)}/{len(runs)} |")
     return "\n".join(lines)
 

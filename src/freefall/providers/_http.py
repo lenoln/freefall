@@ -32,6 +32,12 @@ def timeout_for(url: str) -> httpx.Timeout:
 
 USER_AGENT = "freefall/0.1"
 
+# httpx drops an idle connection after 5 s, so a tool call every few seconds
+# paid a new TCP and TLS handshake each time, risk checks included. A server
+# that closes earlier is no problem: the pool sees the closed socket and
+# connects again before it sends.
+LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=60.0)
+
 # base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
 # the loop that first used it (its pool holds loop-owned sockets and locks),
 # so a client from a finished loop must never be handed to the next one: the
@@ -53,6 +59,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
             timeout=timeout_for(base_url),
+            limits=LIMITS,
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
         )
