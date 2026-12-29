@@ -33,7 +33,7 @@ async def serve(connections: list, *, drop_after: int | None = None):
                 if served == drop_after:
                     return
         except asyncio.IncompleteReadError:
-            pass
+            pass  # the client closed its connection: nothing more to serve
         finally:
             writer.close()
 
