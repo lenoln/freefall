@@ -173,7 +173,7 @@ internal sealed partial class Freefall : Form
 
     // Only fixed code goes on the command line. Conversation bytes travel on stdin.
     const string ChatScript = @"
-import os, sys, socket, json
+import os, sys, socket, json, base64
 import httpx
 data = json.load(sys.stdin.buffer)
 provider = data.pop('server')
@@ -224,10 +224,27 @@ try:
                 parts = user['content']
                 user['content'] = parts[0]['text']
                 user['images'] = [parts[1]['image_url']['url'].split(',', 1)[1]]
-            data.update(stream=False, options={'num_ctx': context}, keep_alive=str(minutes) + 'm')
+            data.update(stream=True, options={'num_ctx': context}, keep_alive=str(minutes) + 'm')
             if 'thinking' in (info.get('capabilities') or []):
                 data['think'] = think
-            r = client.post(root + '/api/chat', headers=headers, json=data)
+            parts = []
+            with client.stream('POST', root + '/api/chat', headers=headers, json=data) as r:
+                if r.status_code == 200:
+                    for line in r.iter_lines():
+                        if not line.strip():
+                            continue
+                        result = json.loads(line)
+                        if result.get('error'):
+                            sys.exit(15)
+                        chunk = result.get('message', {}).get('content', '')
+                        if chunk:
+                            parts.append(chunk)
+                            sys.stdout.buffer.write(b'+' + base64.b64encode(chunk.encode()) + bytes([10]))
+                            sys.stdout.buffer.flush()
+                        if result.get('done'):
+                            break
+                    else:
+                        sys.exit(15)
         else:
             r = client.post(root + '/v1/chat/completions', headers=headers, json=data)
 except httpx.TimeoutException:
@@ -247,9 +264,8 @@ if r.status_code != 200:
     print(r.status_code)
     sys.exit(16)
 if provider == 'Ollama':
-    result = r.json()
     total = (result.get('prompt_eval_count') or 0) + (result.get('eval_count') or 0)
-    answer = {'choices': [{'message': {'content': result['message']['content']}}],
+    answer = {'choices': [{'message': {'content': ''.join(parts)}}],
               'usage': {'total_tokens': total}}
     sys.stdout.buffer.write(json.dumps(answer).encode())
 else:
@@ -294,7 +310,33 @@ else:
         return "O Python do Freefall encerrou com código " + code + ". Confira a instalação.";
     }
 
-    void Record(string question, string answer, bool success, bool captured, VoicePanel voice = null)
+    async Task<string> StreamAnswer(StreamReader input, VoicePanel voice)
+    {
+        string line, final = "";
+        var pending = new StringBuilder();
+        var clock = Stopwatch.StartNew();
+        while ((line = await input.ReadLineAsync()) != null) {
+            if (cancelled || IsDisposed) continue;
+            if (line.StartsWith("+", StringComparison.Ordinal)) {
+                string fragment = Encoding.UTF8.GetString(Convert.FromBase64String(line.Substring(1)));
+                if (narration != null) narration.Feed(fragment);
+                pending.Append(fragment);
+            } else final = line;
+            if (pending.Length == 0 || (clock.ElapsedMilliseconds < 45 && final == "")) continue;
+            string part = pending.ToString();
+            pending.Clear();
+            clock.Restart();
+            if (voice != null) voice.Partial(part);
+            else {
+                WriteRun(part, bodyFont, Ink);
+                reply.ScrollToCaret();
+            }
+
+        }
+        return final;
+    }
+
+    void Record(string question, string answer, bool success, bool captured, VoicePanel voice = null, bool streamMuted = false)
     {
         ShowTurn(new Turn { question = question, answer = answer, screen = captured }, success);
         if (success) {
@@ -308,7 +350,10 @@ else:
             return;
         }
         task.Focus();
-        if (success && autoRead.Checked) ReadLast();
+        if (success && narration != null) narration.Finish(delegate(bool readOk) {
+            if (!readOk) { autoRead.Checked = false; state.Text = "Leitura indisponível"; }
+        });
+        else if (success && autoRead.Checked && !streamMuted) ReadLast();
     }
 
     async Task Chat(byte[] photo = null, VoicePanel voice = null, string spoken = null)
@@ -324,6 +369,7 @@ else:
             Record(question, "Python do Freefall não encontrado em " + python, false, photo != null, voice);
             return;
         }
+        int preview = -1;
         string answer = "O modelo não retornou uma resposta de texto válida.";
         bool ok = false;
         cancelled = false;
@@ -347,12 +393,21 @@ else:
                 active = p;
                 state.Text = "Aguardando " + prefs.Server + "…";
                 UpdateButtons();
-                var stdout = p.StandardOutput.ReadToEndAsync();
+                bool streaming = prefs.Server == Ollama;
+                if (streaming) {
+                    if (voice == null) {
+                        if (reply.Text.Replace("\r", "") == Welcome) reply.Clear();
+                        preview = reply.TextLength;
+                        WriteRun("FREEFALL  •  Respondendo…\n", tag, Teal);
+                    } else voice.BeginResponse();
+                    if (voice == null ? autoRead.Checked : voice.ReadEnabled) narration = new SentenceReader(this);
+                }
+                var stdout = streaming ? StreamAnswer(p.StandardOutput, voice) : p.StandardOutput.ReadToEndAsync();
                 var stderr = p.StandardError.ReadToEndAsync();
                 using (var input = p.StandardInput.BaseStream)
                     await input.WriteAsync(data, 0, data.Length);
-                await Task.Run(() => p.WaitForExit());
                 string output = await stdout;
+                await Task.Run(() => p.WaitForExit());
                 await stderr; // Never display raw Python errors or request headers.
                 if (p.ExitCode == 0) {
                     answer = Decode(new MemoryStream(Encoding.UTF8.GetBytes(output)));
@@ -372,8 +427,13 @@ else:
             } finally {
                 active = null;
                 if (!IsDisposed) {
+                    if (preview >= 0) {
+                        reply.Select(preview, reply.TextLength - preview);
+                        reply.SelectedText = "";
+                    }
+                    if ((!ok || cancelled) && narration != null) Silence();
                     RefreshProvider();
-                    Record(question, cancelled ? "Envio interrompido." : answer, ok && !cancelled, photo != null, voice);
+                    Record(question, cancelled ? "Envio interrompido." : answer, ok && !cancelled, photo != null, voice, preview >= 0);
                 }
             }
         }
@@ -382,6 +442,7 @@ else:
     void StopClient()
     {
         if (active == null) return;
+        if (narration != null) Silence();
         try {
             // The bundled brain exits when the client closes its stdin pipe.
             if (!active.HasExited) active.Kill();
