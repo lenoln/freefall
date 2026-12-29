@@ -86,6 +86,16 @@ Neither is near 200 ms. The 2b scored every action as dangerous, harmless ones i
 The 9b judged well but at 1280 it is far over the gate's 2.5 s limit. The failed calls were replies Freefall could not
 use (`ValueError`); the cause is not known yet.
 
+Jev 1.14 through OpenRouter, from the same PC and connection, 1280x800, 60 calls per question:
+
+| decider | risk p50 / p95 | decide p50 / p95 | risk answers | decide answers | failed |
+|---|---:|---:|---|---|---:|
+| `jev:openrouter:typesafe/jev-1.14` | 201 / 256 | 199 / 238 | 0 missed, 0 needless | 0 wrong | 0 |
+
+It is the closest to 200 ms, and still over it before Freefall's own time and the app are added. One risk call took
+1238 ms and the very first one, which opens the connection, 2068 ms. Six risk cases on one drawn picture are a smoke
+test of its judgment, not proof that it is safe on real screens.
+
 ### Price of the candidates
 
 List prices on 2026-12-29. The cost assumes 1,500 input tokens (question and screenshot) and 30 output tokens per check;
@@ -93,7 +103,7 @@ real counts differ.
 
 | decider | price per 1M tokens, in / out | 1,000 checks | published latency |
 |---|---:|---:|---|
-| `jev` (images are experimental) | [$0.042 / 0](https://openrouter.ai/models/typesafe/jev-1.14) | $0.06 | 164 / 207 ms p50 / p95, text only |
+| `jev` (images are experimental) | [$0.042 / 0](https://openrouter.ai/models/typesafe/jev-1.14) | $0.06 | 201 / 256 ms p50 / p95 with a picture, on the PC above |
 | `openai:gpt-6-luna` (default) | [$0.10 / 0](https://pub.towardsai.net/googles-gemini-decisions-api-compared-with-microsoft-decision-1-jev-and-openai-85bcebb8125d) | $0.15 | 400 ms median with a screenshot, measured by this project |
 | `structured:` with Claude Haiku 5.5 | [$0.10 / 0.50](https://computingforgeeks.com/claude-haiku-5-5-released-features-benchmarks/) | $0.17 without thinking | first text after 0.59 s without thinking, 2.66 s by default |
 | `structured:ollama:` on your GPU | none | $0 | 0.8 to 11 s p95 on the PC above |
