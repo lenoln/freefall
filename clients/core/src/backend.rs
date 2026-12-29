@@ -83,10 +83,70 @@ pub trait Input {
     }
 }
 
+/// What `open "name"` resolved to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenTarget {
+    pub kind: OpenKind,
+    /// What the OS is asked to open: a path, an app id or a link.
+    pub what: String,
+    /// How the opened app's process is recognised, so input can go to it.
+    pub apps: Vec<AppMatch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenKind {
+    App,
+    Folder,
+    Url,
+    Draft,
+}
+
+impl OpenKind {
+    /// `observed.open` on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OpenKind::App => "app",
+            OpenKind::Folder => "folder",
+            OpenKind::Url => "url",
+            OpenKind::Draft => "draft",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppMatch {
+    /// The executable's file stem, case-insensitive.
+    Exe(String),
+    /// A packaged (Store) app: package name and publisher id.
+    Package { name: String, publisher: String },
+}
+
+pub trait Opener {
+    /// Name to app, plain folder or link. Opens nothing. Errors are the
+    /// macOS client's: open_not_found, open_scheme_refused, open_invalid_url.
+    fn resolve(&self, name: &str) -> Result<OpenTarget, String>;
+    /// Open it without taking the user's focus. For an app, the instance
+    /// input may go to now; None when its window could not be told.
+    fn open(&mut self, target: &OpenTarget) -> Result<Option<TargetBinding>, String>;
+}
+
+/// A client that cannot open anything yet.
+pub struct NoOpener;
+
+impl Opener for NoOpener {
+    fn resolve(&self, _: &str) -> Result<OpenTarget, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+    fn open(&mut self, _: &OpenTarget) -> Result<Option<TargetBinding>, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub open: Box<dyn Opener>,
 }

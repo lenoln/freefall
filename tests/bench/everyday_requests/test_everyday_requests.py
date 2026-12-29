@@ -116,7 +116,8 @@ async def run_case(case: Case, monkeypatch, timeout: float = 20.0) -> tuple[Fake
                 while s.job is None:
                     await asyncio.sleep(0.01)
                 while True:
-                    # Read before waiting: a job that ends during the wait may still have events on the way.
+                    # Checked before the receive: the last events go out just before
+                    # the job ends, so a wait that began earlier may have missed them.
                     ended = s.job.done()
                     try:
                         raw = await asyncio.wait_for(ws.recv(), 0.05)

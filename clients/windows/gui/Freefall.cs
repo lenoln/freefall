@@ -39,7 +39,7 @@ internal sealed partial class Freefall : Form
     readonly Button reset = new Button();
     readonly CheckBox screen = new CheckBox();
     readonly List<Message> history = new List<Message>();
-    const string Welcome = "Como posso ajudar?\n\nEscreva uma pergunta ou marque Analisar tela para descrever o que está aberto.";
+    const string Welcome = "Como posso ajudar?\n\nEscreva uma pergunta, marque Analisar tela para descrever o que está aberto ou Executar ações para agir em um aplicativo.";
 
     public Freefall() : this(Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData), "FreefallPT", "Conversas")) {}
@@ -52,6 +52,7 @@ internal sealed partial class Freefall : Form
         SetupAssistant();
         SetupSession();
         SetupSettings();
+        SetupActions();
         consent.CheckedChanged += delegate { UpdateButtons(); };
         task.TextChanged += delegate { consent.Checked = false; UpdateButtons(); };
         task.KeyDown += delegate(object sender, KeyEventArgs e) {
@@ -60,7 +61,8 @@ internal sealed partial class Freefall : Form
         reset.Click += delegate { ClearChat(); };
         send.Click += async delegate {
             Silence();
-            if (!screen.Checked) await Chat();
+            if (act.Checked) await Act();
+            else if (!screen.Checked) await Chat();
             else if (SelectedMonitor() != null) await ReviewMonitor(SelectedMonitor());
             else await Analyze();
         };
@@ -80,11 +82,13 @@ internal sealed partial class Freefall : Form
         UpdateVoice();
         settings.Enabled = idle && session == null;
         voiceMode.Enabled = idle && prefs.Valid();
-        send.Enabled = idle && prefs.Valid() && (!screen.Checked || consent.Checked) && task.Text.Trim().Length > 0;
+        send.Enabled = idle && prefs.Valid() && (!(screen.Checked || act.Checked) || consent.Checked) && task.Text.Trim().Length > 0;
         stop.Enabled = active != null && !cancelled;
         save.Enabled = idle && turns.Count == 0;
         remove.Enabled = idle && file != null;
         chats.Enabled = idle;
+        act.Enabled = idle && session == null && !prefs.Local && prefs.Valid();
+        targets.Enabled = idle;
         reset.Enabled = screen.Enabled = task.Enabled = consent.Enabled = idle;
     }
 

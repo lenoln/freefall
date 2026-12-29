@@ -164,6 +164,61 @@ internal sealed partial class Freefall
         save.Checked = true;
     }
 
+    async Task Answers(params bool[] answers)
+    {
+        string last = null;
+        foreach (bool yes in answers) {
+            for (int i = 0; i < 100 && (prompt == null || prompt.question.id == last); i++) await Task.Delay(50);
+            if (prompt == null || prompt.question.id == last) throw new Exception("No prompt on screen after " + last + ": " + reply.Text);
+            last = prompt.question.id;
+            if (!prompt.TopMost || prompt.ActiveControl.Text == "Aprovar") throw new Exception("Prompt defaults");
+            prompt.Answer(yes, false);
+        }
+    }
+
+    async Task<string> RunAction(params bool[] answers)
+    {
+        act.Checked = true;
+        targets.SelectedIndex = 0;
+        task.Text = Smoke.Example;
+        if (send.Enabled) throw new Exception("Action consent required");
+        consent.Checked = true;
+        if (!send.Enabled) throw new Exception("Action ready");
+        var run = Act();
+        await Answers(answers);
+        await run;
+        if (prompt != null || act.Checked || active != null || consent.Checked) throw new Exception("Action cleanup");
+        return reply.Text;
+    }
+
+    async Task CheckActions()
+    {
+        if (ActionArguments(new ActionTarget("notepad", "x"), "a \"b\"") !=
+                "--mode background --ask-parent --seconds 600 --private \"notepad\" --text \"a \\\"b\\\"\"" ||
+            !ActionArguments(new ActionTarget(null, null), "a").Contains(" --any-app --text ") ||
+            !NeverActs("freefall-pt") || NeverActs("notepad")) throw new Exception("Action arguments");
+        if (ActionPrompt.Plain("a\u202Eb\nc") != "a b c") throw new Exception("Hidden characters");
+        act.Checked = true;
+        if (send.Text != "Executar" || !targets.Visible || !consent.Visible || !consent.Text.Contains("tela inteira"))
+            throw new Exception("Action options");
+        screen.Checked = true;
+        if (act.Checked || act.Visible || targets.Visible || !consent.Visible || notice.Visible ||
+            !consent.Text.Contains("Autorizo compartilhar") || send.Text != "Analisar tela")
+            throw new Exception("Screen after actions");
+        screen.Checked = false;
+        if (!act.Visible || consent.Visible || !notice.Visible || !shortcut.Visible || send.Text != "Enviar")
+            throw new Exception("Text after actions");
+        save.Checked = false;
+        if (!(await RunAction(true, true)).Contains("Notas apagadas")) throw new Exception("Approved action");
+        ClearChat();
+        if (!(await RunAction(true, false)).Contains("Você negou a ação") || history.Count != 0)
+            throw new Exception("Denied action");
+        ClearChat();
+        if (!(await RunAction(false)).Contains("Nada foi enviado")) throw new Exception("Declined recipients");
+        ClearChat();
+        save.Checked = true;
+    }
+
     void CheckSettings()
     {
         if (WakeQuestion("Freefall, qual o preço?") != "qual o preço?" ||
@@ -288,6 +343,7 @@ internal sealed partial class Freefall
         await CheckWorker();
         CheckSettings();
         CheckAssistant();
+        await CheckActions();
         StartSession();
         await session.CheckSession((FakeVoice)speech);
         if (session != null || !Visible) throw new Exception("Session cleanup");
@@ -415,11 +471,41 @@ class Smoke
     }
 
     internal const string Example = "Descrição de \"teste\" & fim\\";
+    // Like the client: any line that is not an answer to this question is skipped.
+    static bool Reply(string id)
+    {
+        string line;
+        while ((line = Console.ReadLine()) != null) {
+            if (line == id + " yes") return true;
+            if (line == id + " no") return false;
+        }
+        return false;
+    }
+
+    // The client's side of --ask-parent.
+    static int Acting(string[] args)
+    {
+        Console.OutputEncoding = new UTF8Encoding(false);
+        if (Array.IndexOf(args, "--ask-parent") < 0 || args[args.Length - 1] != Example) return 3;
+        Console.WriteLine("session test");
+        Console.WriteLine("ask: {\"id\":\"consent\",\"kind\":\"consent\",\"text\":\"OpenRouter\",\"seconds\":120}");
+        bool yes = Reply("consent");
+        Console.WriteLine("ask-closed: consent");
+        if (!yes) { Console.Error.WriteLine("error: no screen sent: you did not accept"); return 1; }
+        Console.WriteLine("ask: {\"id\":\"k1\",\"kind\":\"confirm\",\"text\":\"press #2 (button \\\"Delete\\\")\",\"seconds\":45}");
+        yes = Reply("k1");
+        Console.WriteLine("ask-closed: k1");
+        if (!yes) { Console.Error.WriteLine("error: task stopped"); return 1; }
+        Console.WriteLine("say: Notas apagadas");
+        return 0;
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "-I") return Worker();
         if (args.Length > 0) {
+            if (args.Length > 1 && args[1] == "background") return Acting(args);
             if (args.Length != 4 || args[0] != "--mode" || args[1] != "dry-run" || args[2] != "--text") return 2;
             if (args[3] == "wait") System.Threading.Thread.Sleep(10000);
             if (args[3] != Example) return 3;
