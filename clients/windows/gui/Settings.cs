@@ -116,6 +116,7 @@ internal sealed partial class Freefall
     {
         state.AutoEllipsis = true;
         state.Text = screen.Checked ? "Analisar tela • " + prefs.Server : prefs.Server + "  •  " + prefs.TextModel;
+        if (act.Checked) state.Text = "Executar ações • confirmação ligada";
         if (!prefs.Valid()) state.Text = "Revise as configurações de IA";
         notice.Text = !prefs.Valid() ? "Selecione os modelos em IA e configurações." :
             prefs.Server + " recebe a pergunta e até 6 trocas anteriores, inclusive descrições da tela." +
@@ -391,7 +392,7 @@ internal sealed partial class Freefall
         {
             app = owner;
             var p = app.prefs;
-            Text = "Freefall PT 2.5.1   •   Configurações";
+            Text = "Freefall PT 2.6   •   Configurações";
             Font = owner.Font;
             ForeColor = Ink;
             ClientSize = new Size(574, 510);

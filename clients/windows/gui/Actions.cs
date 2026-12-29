@@ -1,0 +1,346 @@
+// Real actions: runs the installed client in Background mode and shows its
+// consent and confirmation questions on screen (--ask-parent). The client
+// decides what needs a question. Only the Aprovar button approves.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+internal sealed partial class Freefall
+{
+    readonly CheckBox act = new CheckBox();
+    readonly ComboBox targets = new ComboBox();
+    ActionPrompt prompt;
+    const int ActionSeconds = 600;
+
+    [DataContract]
+    sealed class Question
+    {
+        [DataMember] public string id, kind, text;
+        [DataMember] public int seconds;
+    }
+
+    // One app the agent may act in. Without a name, it opens the app it needs.
+    sealed class ActionTarget
+    {
+        public readonly string name;
+        readonly string title;
+        public ActionTarget(string process, string window) { name = process; title = window; }
+        public override string ToString() {
+            return name == null ? "Abrir o que for preciso • tela inteira" : name + " • " + title;
+        }
+    }
+
+    ActionTarget SelectedTarget() { return targets.SelectedItem as ActionTarget; }
+
+    void SetupActions()
+    {
+        Place(act, "Executar ações", 424, 388, 146, 30);
+        Place(targets, "", 576, 388, 336, 32);
+        targets.DropDownStyle = ComboBoxStyle.DropDownList;
+        targets.AccessibleName = "Onde executar ações";
+        targets.Visible = false;
+        act.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+        targets.Anchor = act.Anchor | AnchorStyles.Right;
+        targets.BringToFront();
+        displays.BringToFront();
+        targets.SelectedIndexChanged += delegate {
+            consent.Checked = false;
+            consent.Text = ActionConsent(SelectedTarget());
+        };
+        act.CheckedChanged += delegate {
+            if (act.Checked) {
+                screen.Checked = false;
+                targets.Items.Clear();
+                targets.Items.AddRange(ActionTargets().ToArray());
+                targets.SelectedIndex = 0;
+            }
+            consent.Checked = false;
+            consent.Visible = act.Checked;
+            notice.Visible = !act.Checked;
+            targets.Visible = act.Checked;
+            shortcut.Visible = !act.Checked;
+            send.Text = act.Checked ? "Executar" : "Enviar";
+            RefreshProvider();
+            UpdateButtons();
+        };
+        screen.CheckedChanged += delegate {
+            if (screen.Checked) {
+                act.Checked = false;
+                // Both options share these controls: the screen's settings last.
+                consent.Visible = true;
+                notice.Visible = shortcut.Visible = false;
+                send.Text = SelectedMonitor() == null ? "Analisar tela" : "Ver prévia";
+                consent.Text = SelectedMonitor() == null ? DefaultConsent : MonitorConsent.Replace("OpenRouter", prefs.Server);
+            }
+            act.Visible = !screen.Checked;
+        };
+        FormClosed += delegate { ClosePrompt(null); };
+    }
+
+    static string ActionConsent(ActionTarget target)
+    {
+        bool any = target == null || target.name == null;
+        return "Autorizo o Freefall a " + (any ? "abrir aplicativos e agir neles" : "agir em " + target.name) +
+            " nesta execução, compartilhando " + (any ? "a tela inteira" : "só as janelas dele") +
+            ", a tarefa e o texto do aplicativo com o modelo. Ações arriscadas pedem confirmação. Pode haver cobrança.";
+    }
+
+    // Apps with a window, one entry per program. Never Freefall itself: the
+    // agent must not reach the window that approves its actions.
+    static List<ActionTarget> ActionTargets()
+    {
+        var found = new SortedDictionary<string, ActionTarget>(StringComparer.OrdinalIgnoreCase);
+        int self;
+        using (var me = Process.GetCurrentProcess()) self = me.Id;
+        foreach (var p in Process.GetProcesses()) {
+            using (p) {
+                try {
+                    if (p.Id == self || p.MainWindowHandle == IntPtr.Zero || String.IsNullOrWhiteSpace(p.MainWindowTitle)) continue;
+                    if (NeverActs(p.ProcessName) || found.ContainsKey(p.ProcessName)) continue;
+                    found.Add(p.ProcessName, new ActionTarget(p.ProcessName, p.MainWindowTitle));
+                } catch (InvalidOperationException) {} // it ended meanwhile
+                catch (System.ComponentModel.Win32Exception) {}
+                catch (NotSupportedException) {}
+            }
+        }
+        var items = new List<ActionTarget> { new ActionTarget(null, null) };
+        items.AddRange(found.Values);
+        return items;
+    }
+
+    // The client refuses these too.
+    static bool NeverActs(string process)
+    {
+        foreach (string name in new[] { "Freefall-PT", "freefall-windows", "WindowsTerminal", "ApplicationFrameHost" })
+            if (String.Equals(process, name, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    static string ActionArguments(ActionTarget target, string question)
+    {
+        return "--mode background --ask-parent --seconds " + ActionSeconds +
+            (target.name == null ? " --any-app" : " --private " + Quote(target.name)) +
+            " --text " + Quote(question);
+    }
+
+    async Task Act()
+    {
+        var target = SelectedTarget();
+        if (!send.Enabled || !act.Checked || !consent.Checked || prefs.Local || target == null) return;
+        cancelled = false;
+        string question = task.Text.Trim();
+        consent.Checked = false;
+        if (!File.Exists(client)) {
+            Record(question, "Instale o Freefall para Windows x64. Cliente esperado em " + client, false, true);
+            return;
+        }
+        string result = "A execução terminou sem resposta.";
+        bool success = false;
+        string refused = null;
+        var original = WindowState;
+        using (var p = new Process()) {
+            p.StartInfo = new ProcessStartInfo(client, ActionArguments(target, question)) {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+                WorkingDirectory = Path.GetDirectoryName(client)
+            };
+            try {
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                    SupplyKey(p.StartInfo, () => Environment.GetEnvironmentVariable(
+                        "OPENROUTER_API_KEY", EnvironmentVariableTarget.User));
+                // The full screen is shared: keep this conversation out of it.
+                if (target.name == null) WindowState = FormWindowState.Minimized;
+                p.Start();
+                active = p;
+                state.Text = "Executando  •  Esc duas vezes para parar";
+                UpdateButtons();
+                var stderr = p.StandardError.ReadToEndAsync();
+                var output = new StringBuilder();
+                string line;
+                while ((line = await p.StandardOutput.ReadLineAsync()) != null) {
+                    if (line.StartsWith("ask: ", StringComparison.Ordinal)) {
+                        ShowPrompt(ReadQuestion(line.Substring(5)), p, delegate(string why) { refused = why; });
+                    } else if (line.StartsWith("ask-closed: ", StringComparison.Ordinal)) {
+                        ClosePrompt(line.Substring(12));
+                    } else output.AppendLine(line);
+                }
+                string errors = await stderr;
+                await Task.Run(() => p.WaitForExit());
+                if (IsDisposed) return;
+                string log = output.ToString();
+                success = !cancelled && p.ExitCode == 0 && !Interrupted(log);
+                result = cancelled ? "Execução interrompida. O que já foi feito não é desfeito."
+                    : ActionAnswer(log, errors, p.ExitCode, refused);
+            } catch (Exception ex) {
+                StopClient();
+                cancelled = false;
+                success = false;
+                result = "Falha ao executar o cliente. " + ex.Message;
+            } finally {
+                active = null;
+                ClosePrompt(null);
+                if (!IsDisposed) {
+                    if (target.name == null) WindowState = original;
+                    act.Checked = false;
+                    // Text read from the screen: marked as such for later questions.
+                    Record(question, result, success, true);
+                    Activate();
+                    UpdateButtons();
+                }
+            }
+        }
+    }
+
+    static bool Interrupted(string output) { return output.Contains("stopped: Esc pressed twice"); }
+
+    static string ActionAnswer(string output, string errors, int code, string refused)
+    {
+        string said = output.StartsWith("say:", StringComparison.Ordinal) || output.Contains("\nsay:")
+            ? Answer(output, "", 0) + Environment.NewLine + Environment.NewLine : "";
+        if (Interrupted(output)) return said + "Execução interrompida com Esc. O que já foi feito não é desfeito.";
+        if (code == 0) return said.Length > 0 ? said.Trim() : "Tarefa concluída.";
+        if (refused != null) return said + refused;
+        if (errors.Contains("no visible window of an app named"))
+            return "O aplicativo escolhido não tem uma janela visível. Abra-o e tente novamente.";
+        if (errors.Contains("timed out before the task ended"))
+            return said + "O tempo da execução acabou antes do fim da tarefa. Confira o que já foi feito.";
+        return Answer(output, errors, code).Replace("Falha na análise.", "A tarefa parou.");
+    }
+
+    static Question ReadQuestion(string json)
+    {
+        using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(json))) {
+            var q = (Question)new DataContractJsonSerializer(typeof(Question)).ReadObject(stream);
+            if (q == null || String.IsNullOrEmpty(q.id) || q.text == null || q.seconds < 1) throw new InvalidDataException();
+            return q;
+        }
+    }
+
+    void ShowPrompt(Question question, Process p, Action<string> onRefused)
+    {
+        ClosePrompt(null);
+        bool recipients = question.kind == "consent";
+        prompt = new ActionPrompt(question, Font, delegate(bool yes, bool expired) {
+            if (!yes) onRefused(recipients ? "Você não aceitou os destinatários. Nada foi enviado."
+                : expired ? "A confirmação expirou, e a ação não foi executada. A tarefa parou aqui."
+                : "Você negou a ação, e ela não foi executada. A tarefa parou aqui.");
+            try {
+                // Bytes, not StandardInput: its encoding may start with a mark.
+                byte[] reply = Encoding.ASCII.GetBytes(question.id + (yes ? " yes\n" : " no\n"));
+                p.StandardInput.BaseStream.Write(reply, 0, reply.Length);
+                p.StandardInput.BaseStream.Flush();
+            } catch (IOException) {} // the client ended: nothing was approved
+            catch (InvalidOperationException) {}
+        });
+        prompt.Show();
+        prompt.Activate();
+    }
+
+    // The client took the question back, or the run ended. id null: any.
+    void ClosePrompt(string id)
+    {
+        var old = prompt;
+        if (old == null || (id != null && old.question.id != id)) return;
+        prompt = null;
+        old.Withdraw();
+    }
+
+    // Approves only by its button, which never has the focus at first: Enter,
+    // Esc, closing the window and silence deny.
+    sealed class ActionPrompt : Form
+    {
+        public readonly Question question;
+        readonly Action<bool, bool> done;
+        readonly Button approve = new Button(), deny = new Button();
+        readonly Label remaining = new Label();
+        readonly Timer clock = new Timer { Interval = 250 };
+        readonly Stopwatch watch = Stopwatch.StartNew();
+        bool answered;
+
+        public ActionPrompt(Question q, Font font, Action<bool, bool> answer)
+        {
+            question = q;
+            done = answer;
+            bool recipients = q.kind == "consent";
+            Text = recipients ? "Freefall PT • Quem recebe seus dados" : "Freefall PT • Confirmar ação";
+            Font = font;
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(500, 268);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            TopMost = true;
+            BackColor = Color.White;
+            ForeColor = Ink;
+            var title = new Label { Text = recipients
+                ? "O Freefall vai enviar a imagem compartilhada, a tarefa e o texto do aplicativo para:"
+                : "O Freefall quer executar esta ação. Você aprova?" };
+            title.SetBounds(20, 16, 460, 44);
+            // Scrolls: a long action is never cut out of sight.
+            var what = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+                BackColor = Color.FromArgb(242, 246, 248), AccessibleName = "Ação", TabStop = false, Text = Plain(q.text) };
+            what.SetBounds(20, 64, 460, 104);
+            remaining.SetBounds(20, 178, 460, 24);
+            deny.Text = recipients ? "Não enviar" : "Negar";
+            deny.SetBounds(20, 212, 224, 40);
+            approve.Text = recipients ? "Aceitar e continuar" : "Aprovar";
+            approve.SetBounds(256, 212, 224, 40);
+            // A click meant for the window underneath does not approve.
+            approve.Enabled = false;
+            Controls.AddRange(new Control[] { title, what, remaining, deny, approve });
+            ActiveControl = deny;
+            AcceptButton = CancelButton = deny;
+            approve.Click += delegate { Answer(true, false); };
+            deny.Click += delegate { Answer(false, false); };
+            FormClosing += delegate { Answer(false, false); };
+            FormClosed += delegate { clock.Dispose(); };
+            clock.Tick += delegate { Count(); };
+            Count();
+            clock.Start();
+        }
+
+        internal static string Plain(string text)
+        {
+            var clean = new StringBuilder();
+            foreach (char c in text) {
+                bool hidden = Char.IsControl(c) || Char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format;
+                clean.Append(hidden ? ' ' : c);
+            }
+            return clean.ToString();
+        }
+
+        void Count()
+        {
+            double left = question.seconds - watch.Elapsed.TotalSeconds;
+            if (left <= 0) { Answer(false, true); return; }
+            remaining.Text = "Sem resposta em " + (int)Math.Ceiling(left) + " s, a resposta é não.";
+            if (watch.ElapsedMilliseconds >= 700) approve.Enabled = true;
+        }
+
+        public void Answer(bool yes, bool expired)
+        {
+            if (answered) return;
+            answered = true;
+            clock.Stop();
+            done(yes, expired);
+            Close();
+        }
+
+        // Closes without an answer: nobody is waiting for one.
+        public void Withdraw()
+        {
+            answered = true;
+            clock.Stop();
+            Close();
+        }
+    }
+}
