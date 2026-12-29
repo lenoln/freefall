@@ -91,20 +91,22 @@ Freefall sends no thinking setting to Claude, so Haiku runs at its default: its 
 
 GitHub `windows-latest`: AMD64, 4 CPUs, Windows Server 2025, Python 3.12.10, 2026-12-29, same
 simulated times as below. A shared server, not a user's PC. The raw calls are the artifact of
-[the run](https://github.com/lenoln/freefall/actions/runs/52597626091), kept for 30 days.
+[the run](https://github.com/lenoln/freefall/actions/runs/52603553695), kept for 30 days.
 
 | tool | total p50 / p95 | **own p50 / p95** | own: mcp | own: brain | safety: gate rules | safety: decider (simulated) | model (simulated) | app (simulated) | total p95 < 200 | ok |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| freefall_observe | 12.4 / 15.4 | 12.4 / 15.4 | 14.2 | 1.2 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
-| freefall_tasks | 8.4 / 10.0 | 8.4 / 10.0 | 9.8 | 0.2 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
-| freefall_task_status | 6.3 / 7.5 | 6.3 / 7.5 | 7.4 | 0.1 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
-| freefall_set_mode | 6.2 / 7.2 | 6.2 / 7.2 | 7.2 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
-| freefall_decide | 415.7 / 463.7 | 9.5 / 10.4 | 9.8 | 0.6 | 0.0 | 0.0 | 453.9 | 0.0 | NO | 101/101 |
-| freefall_act | 446.8 / 554.0 | 11.0 / 18.5 | 9.6 | 3.2 | 0.7 | 457.3 | 0.0 | 103.0 | NO | 101/101 |
-| freefall_point | 606.6 / 686.1 | 32.8 / 50.0 | 9.8 | 40.7 | 0.6 | 331.4 | 301.8 | 131.1 | NO | 101/101 |
-| freefall_run_task | 7.9 / 11.4 | 7.9 / 11.4 | 7.0 | 2.8 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 100/100 |
-| freefall_stop | 19.7 / 22.8 | 19.7 / 22.8 | 14.7 | 7.4 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 100/100 |
-| run_task until the task ends | 2285.2 / 2452.2 | 10.5 / 11.9 | 6.1 | 6.2 | 0.7 | 454.0 | 1785.0 | 234.9 | NO | 30/30 |
+| freefall_observe | 12.0 / 14.7 | 12.0 / 14.7 | 13.6 | 1.1 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
+| freefall_tasks | 8.5 / 10.7 | 8.5 / 10.7 | 10.4 | 0.2 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
+| freefall_task_status | 6.5 / 7.6 | 6.5 / 7.6 | 7.5 | 0.1 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
+| freefall_set_mode | 6.4 / 7.5 | 6.4 / 7.5 | 7.5 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
+| freefall_decide | 415.4 / 465.2 | 9.6 / 10.7 | 9.8 | 0.7 | 0.0 | 0.0 | 454.2 | 0.0 | NO | 101/101 |
+| freefall_act: click | 446.6 / 510.4 | 10.9 / 20.0 | 9.7 | 2.6 | 0.7 | 457.0 | 0.0 | 88.3 | NO | 101/101 |
+| freefall_act: type into a field | 35.5 / 130.8 | 10.5 / 11.6 | 9.2 | 2.5 | 1.0 | 0.0 | 0.0 | 119.2 | yes | 101/101 |
+| freefall_act: scroll | 35.2 / 134.7 | 10.3 / 11.5 | 9.3 | 2.3 | 0.1 | 0.0 | 0.0 | 123.5 | yes | 101/101 |
+| freefall_point | 605.0 / 689.9 | 31.6 / 43.4 | 9.6 | 33.9 | 0.5 | 337.7 | 291.5 | 131.1 | NO | 101/101 |
+| freefall_run_task | 7.2 / 17.1 | 7.2 / 17.1 | 10.6 | 3.4 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 100/100 |
+| freefall_stop | 17.6 / 26.9 | 17.6 / 26.9 | 16.3 | 9.5 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 100/100 |
+| run_task until the task ends | 2298.5 / 2462.9 | 11.1 / 26.1 | 13.9 | 18.8 | 0.6 | 461.7 | 1808.0 | 262.1 | NO | 30/30 |
 
 ## Linux container
 
