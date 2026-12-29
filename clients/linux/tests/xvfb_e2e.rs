@@ -227,6 +227,8 @@ fn xvfb_end_to_end() {
             no_draw: false,
             live: None,
             speak: false,
+            ask_parent: false,
+            any_app: false,
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");
         let monitor = freefall_linux::require_monitor(Mode::DryRun, real.monitor).unwrap();
@@ -236,6 +238,7 @@ fn xvfb_end_to_end() {
             // Xvfb: a virtual screen, nothing of this computer.
             consent: None,
             owner_token: None,
+            confirm: None,
         };
         let out = runner::run_with(freefall_linux::CLIENT_NAME, &args, real.backends, hooks).unwrap();
         drop(brain.stdin.take());

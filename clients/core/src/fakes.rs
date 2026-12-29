@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, Audio, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, Audio, AxAction, Backends, Capture, Frame, Input, OpenKind, OpenTarget, Opener};
 use crate::draw::{Font, Measure, Overlay, Pt, Rect, SharedStore, Under};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -220,6 +220,33 @@ impl Overlay for FakeOverlay {
     fn wake(&self) {}
 }
 
+/// Knows one app and one folder, and records what was opened.
+#[derive(Default)]
+pub struct FakeOpener {
+    pub opened: Rc<RefCell<Vec<String>>>,
+    /// The instance an opened app gets.
+    pub app: Rc<RefCell<Option<TargetBinding>>>,
+}
+
+impl Opener for FakeOpener {
+    fn resolve(&self, name: &str) -> Result<OpenTarget, String> {
+        let kind = match name.to_lowercase().as_str() {
+            "notepad" => OpenKind::App,
+            "downloads" => OpenKind::Folder,
+            _ => return Err("open_not_found".into()),
+        };
+        Ok(OpenTarget {
+            kind,
+            what: name.into(),
+            apps: Vec::new(),
+        })
+    }
+    fn open(&mut self, target: &OpenTarget) -> Result<Option<TargetBinding>, String> {
+        self.opened.borrow_mut().push(target.what.clone());
+        Ok(self.app.borrow().filter(|_| target.kind == OpenKind::App))
+    }
+}
+
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
@@ -231,6 +258,8 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub opened: Rc<RefCell<Vec<String>>>,
+    pub open_app: Rc<RefCell<Option<TargetBinding>>>,
 }
 
 /// Never opens a device: tests queue what it hears and read what it played.
@@ -292,6 +321,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     }
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
+    let open = FakeOpener::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
@@ -302,6 +332,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
+        opened: open.opened.clone(),
+        open_app: open.app.clone(),
     };
     (
         Backends {
@@ -311,6 +343,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             probe: Box::new(probe),
             overlay: None,
             audio: None,
+            open: Box::new(open),
         },
         handles,
     )

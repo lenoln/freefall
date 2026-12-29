@@ -6,8 +6,8 @@ WebSocket like the macOS app does.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-                 [--mode dry-run|background|guide] [--private APP] [--seconds N]
-                 [--no-draw]
+                 [--mode dry-run|background|guide] [--private APP | --any-app]
+                 [--seconds N] [--ask-parent] [--no-draw]
 freefall-windows --live gemini-live:gemini-live-1 [--speak] [--mode ...] [--private APP] [--seconds N]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
@@ -15,8 +15,9 @@ freefall-windows --fake ...      # fake backends, any OS: nothing captured or to
 Dry-run is the default. Full screen is the default capture scope; `--private
 APP` (the executable name, e.g. `notepad`) binds the session to the topmost
 running instance of that app (pid plus process creation time). Background
-mode needs `--private APP`: it only acts on the bound app, and a full-screen
-session binds none. The client prints what it shares before the first
+mode needs `--private APP`, and then only acts on the bound app, or
+`--any-app`: it shares the full screen, opens the app the task needs and acts
+only on the app it opened last. The client prints what it shares before the first
 frame, and Windows draws its yellow capture border around it while the run
 lasts. `--private WindowsTerminal` is refused: its tabs can hold other
 programs, so the agent could see or type into the wrong one. Start a shell in
@@ -35,7 +36,17 @@ input, so it works in every mode. One Esc clears the drawings, a click on one
 dismisses it, and a right click opens a menu to erase them or turn drawing off for the
 run. When the task ends the client stays up to 60 seconds (7 when its output
 goes to another program, such as Freefall PT) until the drawings are gone.
-`--no-draw` turns it all off.
+`--no-draw` turns it all off. While a confirmation waits for the user nothing is
+drawn, and what was on the screen goes away, so no drawing can hide or relabel
+the question.
+
+A risky action (a send, a delete, a purchase) needs the user's yes. A run in a
+terminal has nobody to ask and denies it. With `--ask-parent` the program that
+started the client asks, as Freefall PT does: the client prints
+`ask: {"id":..,"kind":"consent"|"confirm","text":..,"seconds":..}` on stdout,
+reads `ID yes` or `ID no` on stdin and prints `ask-closed: ID` when the
+question is over. Only a `yes` for the open question approves. Silence (45 s
+for an action, 120 s for the recipients), a closed stdin and Esc twice deny.
 
 `--live PROVIDER` starts a spoken conversation instead of one request: the
 microphone and the screen stream to that live model until you press Esc twice
@@ -79,6 +90,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Drawing | one layered, topmost, no-activate window per drawing (`UpdateLayeredWindow`), painted with Direct2D and DirectWrite on its own thread; clicks pass through it except on the ink, label or card, and always in Drive mode. Before anything is drawn, `FindAllBuildCache` for `IsPassword` reads only the frames of password fields in the windows under it (in Private mode only the bound app's); a field there, or a window that cannot be read, refuses the drawing (`draw_secure_field`). Drawings follow their window (`DWMWA_EXTENDED_FRAME_BOUNDS`, 8 times a second) and their element | core `draw/` (placing, pictures, clicks, limits), `winlist.rs` (`under`) |
 | Live voice | WASAPI shared mode on the default communications devices, one thread each; Windows converts to and from 24 kHz mono PCM16 (`AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`). A microphone that is unplugged is replaced by the new default one, or ends the conversation. Esc twice, `--seconds`, an error and exit all close both devices | core `live.rs` (chunks, playback queue, transcript), `session.rs` (`start_live`, who may hear) |
+| Open an app, folder or link | `ShellExecuteEx` shown without activating it; the Start menu's apps from the shell's `AppsFolder`; the app's window is then found by its executable or package, and only it gets the input | `open.rs`: a path opens only an existing plain folder on a drive of this computer (never a file, a program or a network path), a link only http, https or a mail draft, and Freefall PT, Windows Terminal and the Store frame host are never acted in |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
 
@@ -130,6 +142,9 @@ twice into a stop while ignoring the agent's own tagged Esc. It also draws a
 box on the screen (visible, no focus taken, clicks inside it go to the app,
 gone when cleared), finds the fixture's password field under a drawing, and opens the
 microphone and the speaker (a runner without sound devices must say so).
+It also runs the client binary the way Freefall PT does: a press on "Delete
+notes" that the user approves reaches the fixture, the same press denied does
+not, and "open Notepad" opens Notepad.
 
 ## Windows CI coverage
 
@@ -299,6 +314,30 @@ pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
 Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
+
+### Executar ações na versão 2.7
+
+O Freefall pode agir de verdade em um aplicativo, em segundo plano, sem mover o
+seu ponteiro.
+
+1. Marque **Executar ações** e escolha onde agir. **Abrir o que for preciso**
+   compartilha a tela inteira e deixa o Freefall abrir aplicativos, pastas e
+   links. Um aplicativo da lista limita a captura e as ações às janelas dele.
+2. Escreva a tarefa, marque a autorização e clique em **Executar**. A
+   autorização vale para uma execução.
+3. Na primeira vez, uma janela mostra quem recebe os dados. Nada é enviado
+   antes de você aceitar.
+4. Ações arriscadas, como enviar, excluir ou comprar, abrem uma janela com a
+   ação exata. **Aprovar** executa. **Negar**, Esc, fechar a janela ou 45
+   segundos sem resposta não executam, e a tarefa para.
+5. Para interromper, pressione **Esc duas vezes** ou clique em **Parar**. O que
+   já foi feito não é desfeito.
+
+As ações usam o modelo configurado no cliente do Freefall, não o escolhido em
+**IA e configurações**. Por isso a opção fica desativada com Ollama ou LM Studio.
+Alguns aplicativos não aceitam entrada em segundo plano, e atalhos com Ctrl, Alt
+ou Win não funcionam nesse modo. O Freefall não age no Windows Terminal nem na
+própria janela dele.
 
 ### Voz e desempenho do Ollama na versão 2.6
 
@@ -478,5 +517,5 @@ ainda não foi autorizado, use o atalho original **Freefall** para conferir os
 destinatários e consentir no terminal. Feche as duas janelas antes de voltar.
 O botão de autorização da interface não substitui a autorização do cliente.
 
-The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs, gui/Conversation.cs, gui/VoiceSession.cs and gui/Settings.cs with the .NET Framework compiler.
+The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs, gui/Conversation.cs, gui/VoiceSession.cs, gui/Settings.cs and gui/Actions.cs with the .NET Framework compiler.
 Smoke.cs is test-only and runs a fake subprocess without capturing a desktop.

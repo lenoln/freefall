@@ -48,11 +48,16 @@ fn repo() -> PathBuf {
 }
 
 fn brain() -> Option<FakeBrain> {
-    brain_with_token(None)
+    brain_with(None, None)
 }
 
 /// The fake brain, started with `token` as its owner token (as a launcher does).
 fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
+    brain_with(token, None)
+}
+
+/// The fake brain whose model replies with the text in the file `script`.
+fn brain_with(token: Option<&str>, script: Option<&PathBuf>) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -72,6 +77,8 @@ fn brain_with_token(token: Option<&str>) -> Option<FakeBrain> {
         // Only the token given here: never one from the test's environment.
         .env_remove("FREEFALL_OWNER_TOKEN")
         .envs(token.map(|t| ("FREEFALL_OWNER_TOKEN", t)))
+        .args(script.map(|_| "--provider=fake:scripted"))
+        .envs(script.map(|s| ("FREEFALL_FAKE_SCRIPT_FILE", s)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -268,6 +275,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
         target: freefall_client_core::runner::FAKE_TARGET,
         consent: None,
         owner_token: None,
+        confirm: None,
         user_events: Box::new(move || {
             polls += 1;
             if polls == 2 { vec![esc(1.0), esc(1.3)] } else { vec![] }
@@ -280,6 +288,7 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
 
 #[test]
 fn private_background_demo_with_the_real_brain_stays_on_the_target() {
+    let _one = acting();
     let Some(b) = brain() else { return };
     let (backends, h) = fakes::backends(Some(APP));
     h.tree.borrow_mut().push(AxNode {
@@ -467,4 +476,101 @@ fn a_live_model_that_does_not_start_says_why() {
     let e = run("freefall-test/0.1", &a, backends).unwrap_err();
     assert!(!e.is_empty() && !e.contains("did not answer"), "{e}");
     assert!(!*audio.open.borrow());
+}
+
+/// One acting run at a time: the brain refuses a second agent on the computer.
+static ACTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn acting() -> std::sync::MutexGuard<'static, ()> {
+    ACTING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The runner, as Freefall PT starts it, against the real brain and `script`.
+/// `answer` is what the user presses; the answers go in like stdin lines.
+fn asked_run(
+    name: &str,
+    script: &str,
+    text: &str,
+    args: &[&str],
+    answer: &'static str,
+) -> Option<(Vec<String>, fakes::FakeHandles)> {
+    use freefall_client_core::ask::Parent;
+    use freefall_client_core::runner::{RunHooks, parse_args, run_with_output};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let _one = acting();
+    let file = repo().join(".scratch").join(format!("core-{name}.txt"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, script).unwrap();
+    let b = brain_with(None, Some(&file))?;
+    let mut line = vec!["--fake", "--mode", "background", "--seconds", "20", "--brain", &b.url];
+    line.extend(["--text", text]);
+    line.extend(args);
+    let a = parse_args(&line.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+
+    let (backends, h) = fakes::backends(Some(APP));
+    h.tree.borrow_mut().push(AxNode {
+        role: "button".into(),
+        title: Some("Delete notes".into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [600, 300, 80, 30],
+        ..Default::default()
+    });
+    *h.open_app.borrow_mut() = Some(APP);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let out = Rc::new(RefCell::new(Vec::new()));
+    let log = out.clone();
+    let parent = Parent::new(
+        rx,
+        Box::new(move |l: String| {
+            if let Some(json) = l.strip_prefix("ask: ") {
+                let q: serde_json::Value = serde_json::from_str(json).unwrap();
+                tx.send(format!("{} {answer}", q["id"].as_str().unwrap())).unwrap();
+            }
+            log.borrow_mut().push(l);
+        }),
+    );
+    let hooks = RunHooks {
+        confirm: Some(Box::new(parent)),
+        ..RunHooks::fake()
+    };
+    let lines = out.clone();
+    let result = run_with_output("freefall-windows/0.3", &a, backends, hooks, |l| {
+        lines.borrow_mut().push(l)
+    });
+    out.borrow_mut().push(format!("result: {result:?}"));
+    let out = out.borrow().clone();
+    Some((out, h))
+}
+
+#[test]
+fn a_risky_press_runs_only_after_the_user_approves_it() {
+    let script = "press #1\n---\ndone \"deleted\"\n";
+    let private = ["--private", "FixtureApp"];
+    let Some((out, h)) = asked_run("approve", script, "tidy up my notes", &private, "yes") else {
+        return;
+    };
+    assert!(
+        out.iter().any(|l| l.starts_with("ask: ") && l.contains("Delete notes")),
+        "{out:?}"
+    );
+    assert_eq!(h.acted.borrow().len(), 1, "{out:?}");
+
+    let (out, h) = asked_run("deny", script, "tidy up my notes", &private, "no").unwrap();
+    assert!(out.iter().any(|l| l.starts_with("ask: ")), "{out:?}");
+    assert!(h.acted.borrow().is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_full_screen_background_run_opens_an_app() {
+    // The scripted model never acts without a target app, so the request is
+    // an instant command: the brain writes the `open` line itself.
+    let Some((out, h)) = asked_run("open", "", "open Notepad", &["--any-app"], "no") else {
+        return;
+    };
+    assert_eq!(*h.opened.borrow(), ["Notepad"], "{out:?}");
+    assert_eq!(out.last().unwrap(), "result: Ok(())", "{out:?}");
+    assert!(h.posted.borrow().is_empty(), "opening posts no input");
 }
