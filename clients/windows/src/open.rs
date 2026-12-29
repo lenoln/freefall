@@ -296,8 +296,8 @@ mod tests {
 
     fn try_open(name: &str) -> Result<OpenTarget, String> {
         let dirs = [
-            r"C:\Users\ana",
-            r"C:\Users\ana\Downloads",
+            r"D:\Perfil\ana",
+            r"D:\Perfil\ana\Downloads",
             r"D:\OneDrive\Área de Trabalho",
             r"C:\Projetos",
             r"C:\Projetos\",
@@ -314,8 +314,8 @@ mod tests {
             name,
             &Places {
                 folder: &|f| match f {
-                    Folder::Home => Some(r"C:\Users\ana".into()),
-                    Folder::Downloads => Some(r"C:\Users\ana\Downloads".into()),
+                    Folder::Home => Some(r"D:\Perfil\ana".into()),
+                    Folder::Downloads => Some(r"D:\Perfil\ana\Downloads".into()),
                     Folder::Desktop => Some(r"D:\OneDrive\Área de Trabalho".into()),
                     _ => None,
                 },
@@ -342,7 +342,7 @@ mod tests {
     fn names_mean_folders_built_in_apps_and_the_start_menu() {
         let folder = |p: &str| ("folder", p.to_string());
         let app = |p: &str| ("app", p.to_string());
-        assert_eq!(opened("Downloads"), folder(r"C:\Users\ana\Downloads"));
+        assert_eq!(opened("Downloads"), folder(r"D:\Perfil\ana\Downloads"));
         assert_eq!(opened(" área de trabalho "), folder(r"D:\OneDrive\Área de Trabalho"));
         assert_eq!(opened("ÁREA DE TRABALHO"), folder(r"D:\OneDrive\Área de Trabalho"));
         assert_eq!(opened("Notepad"), app(r"C:\Windows\System32\notepad.exe"));
@@ -365,8 +365,8 @@ mod tests {
         assert_eq!(opened(r"C:\Projetos"), folder(r"C:\Projetos"));
         assert_eq!(opened("C:/Projetos/"), folder(r"C:\Projetos"));
         assert_eq!(opened(r"C:\"), folder(r"C:\"));
-        assert_eq!(opened("~"), folder(r"C:\Users\ana"));
-        assert_eq!(opened(r"~\Downloads"), folder(r"C:\Users\ana\Downloads"));
+        assert_eq!(opened("~"), folder(r"D:\Perfil\ana"));
+        assert_eq!(opened(r"~\Downloads"), folder(r"D:\Perfil\ana\Downloads"));
         for refused in [
             r"C:\Projetos\run.exe",
             r"C:\Windows\System32\notepad.exe",
@@ -438,7 +438,7 @@ mod tests {
         for other in [
             r"C:\Program Files\WindowsApps\Microsoft.Paint3D_1_x64__8wekyb3d8bbwe\x.exe",
             r"C:\Program Files\WindowsApps\Microsoft.Paint_1_x64__other\x.exe",
-            r"C:\Users\ana\Microsoft.Paint_1__8wekyb3d8bbwe\x.exe",
+            r"D:\Perfil\ana\Microsoft.Paint_1__8wekyb3d8bbwe\x.exe",
         ] {
             assert!(!is_app(other, &paint), "{other}");
         }
