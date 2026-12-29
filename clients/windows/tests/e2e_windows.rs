@@ -3,7 +3,9 @@
 //! fake model. Private mode, background mode: the client reads the fixture's
 //! UI Automation tree, the scripted planner types into the Name field and
 //! presses the button by element number, and the fixture reports the press.
-//! Also: a full-screen frame, and the hooks seeing Esc twice.
+//! Also: a full-screen frame, the hooks seeing Esc twice, and the client run
+//! as Freefall PT runs it: a risky press approved, the same press denied, and
+//! an app opened.
 //!
 //! These inject input and capture the screen, so they only run when
 //! FREEFALL_WINDOWS_E2E=1 (CI sets it); elsewhere they return at once. With
@@ -12,7 +14,7 @@
 #![cfg(windows)]
 
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
@@ -305,6 +307,166 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     );
     assert!(reads.borrow().iter().all(|r| *r == target));
     assert!(frames.borrow().iter().all(|(o, _, _)| *o == Some(target)));
+}
+
+/// The element number the client gives the fixture's control `title`.
+fn element_number(target: TargetBinding, title: &str) -> u32 {
+    let mut b = win::backends(Some(target), true).unwrap();
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let bounds = b.capture.display_bounds(1).unwrap();
+    let plan = privacy::plan_capture(&scope, bounds, &b.capture.windows()).unwrap();
+    let f = b.capture.grab(1, &plan).unwrap();
+    let size = [f.width, f.height];
+    let tree = b.ax.tree(target, plan.region, size).unwrap();
+    let (table, _) = privacy::element_table(&tree, target, size);
+    table
+        .iter()
+        .find(|e| e.title.as_deref() == Some(title))
+        .and_then(|e| e.n)
+        .unwrap_or_else(|| panic!("no {title:?} in {table:?}"))
+}
+
+/// Run the client binary the way Freefall PT does (`--ask-parent`): accept
+/// the recipients, answer every confirmation with `answer`. Returns whether
+/// it exited with 0, and its lines.
+fn run_like_the_gui(brain: &str, args: &[&str], answer: &str) -> (bool, Vec<String>) {
+    // No consent from an earlier run, and none left behind.
+    let home = repo().join(".scratch").join(format!("gui-home-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-windows"))
+        .args([
+            "--mode",
+            "background",
+            "--ask-parent",
+            "--seconds",
+            "40",
+            "--brain",
+            brain,
+        ])
+        .args(args)
+        .env("USERPROFILE", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("start the client");
+    let out = lines(&mut child);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut client = Proc(child);
+    let mut seen: Vec<String> = Vec::new();
+    // Ends when the client closes its stdout.
+    loop {
+        let line = match out.recv_timeout(Duration::from_secs(60)) {
+            Ok(line) => line,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(e) => panic!("the client went quiet ({e}): {seen:?}"),
+        };
+        if line.starts_with("ask: ") {
+            let id = line
+                .split("\"id\":\"")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .unwrap();
+            let say = if line.contains("\"kind\":\"consent\"") {
+                "yes"
+            } else {
+                answer
+            };
+            writeln!(stdin, "{id} {say}").unwrap();
+        }
+        seen.push(line);
+    }
+    let ok = client.0.wait().unwrap().success();
+    let _ = std::fs::remove_dir_all(&home);
+    (ok, seen)
+}
+
+/// The scripted planner presses the fixture's "Delete notes" button and the
+/// user gives `answer`. Returns the run and what the fixture printed.
+fn risky_press(answer: &str) -> (bool, Vec<String>, Option<String>) {
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    let script = repo().join(".scratch").join("windows-e2e-risky.txt");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    let n = element_number(target, "Delete notes");
+    std::fs::write(&script, format!("press #{n}\n---\ndone \"deleted\"\n")).unwrap();
+    let (_brain, url) = brain(&script);
+    let (ok, out) = run_like_the_gui(
+        &url,
+        &["--private", "freefall-fixture", "--text", "delete my notes"],
+        answer,
+    );
+    let consent = out.iter().position(|l| l.contains("\"kind\":\"consent\""));
+    let confirm = out.iter().position(|l| l.contains("\"kind\":\"confirm\""));
+    assert!(consent.is_some() && consent < confirm, "both were asked: {out:?}");
+    assert!(out[confirm.unwrap()].contains("Delete notes"), "{out:?}");
+    (ok, out, fx.out.recv_timeout(Duration::from_secs(2)).ok())
+}
+
+#[test]
+fn a_risky_press_the_user_approves_reaches_the_app() {
+    if !enabled() {
+        return;
+    }
+    let (ok, out, fixture) = risky_press("yes");
+    assert_eq!(fixture.as_deref(), Some("deleted"), "{out:?}");
+    assert!(ok, "{out:?}");
+}
+
+#[test]
+fn a_risky_press_the_user_denies_never_reaches_the_app() {
+    if !enabled() {
+        return;
+    }
+    let (ok, out, fixture) = risky_press("no");
+    assert_eq!(fixture, None, "{out:?}");
+    assert!(!ok, "a denied task did not finish: {out:?}");
+}
+
+#[test]
+fn a_request_to_open_an_app_opens_it() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::backend::{OpenKind, Opener};
+    win::init().unwrap();
+    assert!(win::find_target("notepad").is_err(), "Notepad is not open yet");
+    let script = repo().join(".scratch").join("windows-e2e-open.txt");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "done \"unused\"\n").unwrap();
+    let (_brain, url) = brain(&script);
+    // An instant command: the brain writes the `open` line without a model.
+    let (ok, out) = run_like_the_gui(&url, &["--any-app", "--text", "open Notepad"], "no");
+    let opened = win::find_target("notepad");
+    if let Ok(t) = &opened {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/PID", &t.pid.to_string()])
+            .status();
+    }
+    assert!(ok, "{out:?}");
+    opened.unwrap_or_else(|e| panic!("{e}\n{out:?}"));
+
+    // This computer's own folders and Start menu; nothing is opened here.
+    let resolve = |name: &str| win::open::WinOpener.resolve(name);
+    assert_eq!(resolve("Desktop").unwrap().kind, OpenKind::Folder);
+    assert_eq!(resolve(r"C:\Windows").unwrap().kind, OpenKind::Folder);
+    assert!(
+        resolve(r"C:\Windows\System32\notepad.exe").is_err(),
+        "a file never opens"
+    );
+    assert!(!win::open::start_apps().is_empty(), "the Start menu has apps");
 }
 
 #[test]

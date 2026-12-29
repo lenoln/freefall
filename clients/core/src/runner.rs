@@ -2,17 +2,20 @@
 //!
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--mode dry-run|background|drive] [--private NAME | --any-app]
+//!                  [--seconds N] [--ask-parent]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! exist. A headless client denies every confirmation; with `--ask-parent` the
+//! program that started it shows them to the user (see `ask`).
 
 use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 
+use crate::ask::{Confirmer, Parent};
 use crate::backend::Backends;
 use crate::consent;
 use crate::disclosure;
@@ -36,6 +39,12 @@ pub struct Args {
     pub yes: bool,
     /// Never draw on the screen (clients with an overlay).
     pub no_draw: bool,
+    /// The program that started this run shows the consent and confirmation
+    /// questions and answers them on stdin.
+    pub ask_parent: bool,
+    /// Background on the full screen: the agent opens the app it needs and
+    /// acts only on the app it opened last.
+    pub any_app: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -48,6 +57,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         seconds: 30,
         yes: false,
         no_draw: false,
+        ask_parent: false,
+        any_app: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -61,6 +72,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
             "--no-draw" => a.no_draw = true,
+            "--ask-parent" => a.ask_parent = true,
+            "--any-app" => a.any_app = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -76,10 +89,18 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.mode == Mode::Drive {
         return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
     }
-    // Background acts only on a bound app, and only --private binds one: a full
-    // screen session would answer every acting line with no_target_app (#1155).
-    if a.mode == Mode::Background && a.private.is_none() {
-        return Err("background mode acts on one app: add --private APP, for example --private notepad".into());
+    // Background acts only on a bound app: --private binds one, --any-app lets
+    // the agent open one. Without either, a full screen session would answer
+    // every acting line with no_target_app (#1155).
+    if a.any_app && (a.mode != Mode::Background || a.private.is_some()) {
+        return Err("--any-app needs --mode background and no --private".into());
+    }
+    if a.mode == Mode::Background && a.private.is_none() && !a.any_app {
+        return Err(
+            "background mode acts on one app: add --private APP, for example --private notepad, \
+             or --any-app to share the full screen and let it open the app it needs"
+                .into(),
+        );
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
@@ -87,7 +108,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--no-draw]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME | --any-app] [--seconds N] [--yes] [--ask-parent] [--no-draw]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -148,12 +169,26 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
         }
     };
     let mut hooks = RunHooks::fake();
+    let (gate, confirm) = questions(&a);
+    hooks.confirm = confirm;
     if !a.fake {
-        hooks.consent = Some(consent::Gate::terminal(a.yes));
+        hooks.consent = Some(gate);
     }
     exit_code(run_with_output(client_name, &a, backends, hooks, |line| {
         println!("{line}")
     }))
+}
+
+/// Who answers the user's questions in this run: the program that started it
+/// (`--ask-parent`), or the terminal for the consent and nobody (denied) for
+/// the confirmations.
+pub fn questions(a: &Args) -> (consent::Gate, Option<Box<dyn Confirmer>>) {
+    if !a.ask_parent {
+        return (consent::Gate::terminal(a.yes), None);
+    }
+    let parent = Parent::stdio();
+    let gate = consent::Gate::parent(consent::default_path(), a.yes, parent.clone());
+    (gate, Some(Box::new(parent)))
 }
 
 /// What an OS binary adds to [`run`]: the real Private-mode target and the
@@ -172,6 +207,8 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// Shows confirmations to the user. None: every one is denied.
+    pub confirm: Option<Box<dyn Confirmer>>,
 }
 
 impl RunHooks {
@@ -183,6 +220,7 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            confirm: None,
         }
     }
 }
@@ -244,6 +282,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(confirm) = hooks.confirm.take() {
+        c.set_confirmer(confirm);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -843,6 +884,10 @@ mod tests {
                 .contains("--private"),
             "full screen binds no app, so background could never act"
         );
+        let any = parse_args(&s(&["--mode", "background", "--any-app"])).unwrap();
+        assert!(any.any_app && any.private.is_none());
+        assert!(parse_args(&s(&["--any-app"])).is_err(), "dry-run opens nothing");
+        assert!(parse_args(&s(&["--mode", "background", "--any-app", "--private", "x"])).is_err());
         for mode in ["dry-run", "guide"] {
             assert!(parse_args(&s(&["--mode", mode])).is_ok(), "{mode} needs no --private");
         }

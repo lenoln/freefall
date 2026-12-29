@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::ask::{Confirmer, Question};
+use crate::backend::{AxAction, Backends, OpenKind};
 use crate::draw::{self, Item, Placement, Rect, Shape, Show, Spec, geometry};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
@@ -107,6 +108,22 @@ fn lock(store: &draw::SharedStore) -> std::sync::MutexGuard<'_, draw::Store> {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// The longest a confirmation stays open; no answer by then is a no. Under
+/// the brain's own minute, so the answer always reaches it in time.
+const CONFIRM_WAIT_S: f64 = 45.0;
+/// How often an open confirmation is polled.
+const CONFIRM_POLL: Duration = Duration::from_millis(50);
+
+/// The brain's countdown, at most [`CONFIRM_WAIT_S`] (also for a value that
+/// makes no sense), in whole seconds.
+fn confirm_wait(requested: f64) -> u64 {
+    if requested.is_finite() && requested > 0.0 {
+        requested.min(CONFIRM_WAIT_S).ceil() as u64
+    } else {
+        CONFIRM_WAIT_S as u64
+    }
+}
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -166,6 +183,13 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Shows confirmations to the user; without one, `cfg.confirm` answers.
+    confirmer: Option<Box<dyn Confirmer>>,
+    /// The confirmation on screen, and when no answer becomes a no.
+    asked: Option<(String, Instant)>,
+    /// The app `open` opened last in a full-screen background session: the
+    /// only one input goes to. A Private session has its own binding.
+    acting: Option<TargetBinding>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -197,6 +221,9 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirmer: None,
+            asked: None,
+            acting: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -426,6 +453,12 @@ impl<T: Transport> Client<T> {
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         self.send_draw_events()?;
+        self.poll_confirm()?;
+        let timeout = if self.asked.is_some() {
+            timeout.min(CONFIRM_POLL)
+        } else {
+            timeout
+        };
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
@@ -450,6 +483,7 @@ impl<T: Transport> Client<T> {
                     self.queue.clear();
                     self.wake = None;
                     self.release_input();
+                    self.withdraw_confirm();
                 }
                 self.labels.push(l.label.clone());
             }
@@ -458,6 +492,27 @@ impl<T: Transport> Client<T> {
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
+            }
+            BrainEvent::ConfirmRequest(r) if self.confirmer.is_some() && !self.stopped => {
+                // One at a time: a question still open was never answered.
+                self.answer_confirm(false)?;
+                let seconds = confirm_wait(r.countdown_s);
+                self.asked = Some((r.confirm_id.clone(), Instant::now() + Duration::from_secs(seconds)));
+                self.log.push(format!("confirm asked: {}", r.summary));
+                // Drawings are above every window: none may hide or relabel
+                // the question. `put` refuses new ones until it is answered.
+                if let Some(o) = &self.b.overlay {
+                    lock(&o.store()).clear(false);
+                    o.wake();
+                }
+                if let Some(ui) = self.confirmer.as_mut() {
+                    ui.ask(&Question {
+                        id: r.confirm_id.clone(),
+                        kind: "confirm",
+                        text: r.summary.clone(),
+                        seconds,
+                    });
+                }
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -496,6 +551,45 @@ impl<T: Transport> Client<T> {
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
+    }
+
+    /// Show confirmations to the user with `ui` instead of answering them by
+    /// `cfg.confirm`.
+    pub fn set_confirmer(&mut self, ui: Box<dyn Confirmer>) {
+        self.confirmer = Some(ui);
+    }
+
+    /// The user's answer to the open confirmation, or no once its time is up.
+    fn poll_confirm(&mut self) -> Result<(), String> {
+        let Some((id, deadline)) = &self.asked else {
+            return Ok(());
+        };
+        if Instant::now() >= *deadline {
+            return self.answer_confirm(false);
+        }
+        match self.confirmer.as_mut().and_then(|ui| ui.poll(id)) {
+            Some(approved) => self.answer_confirm(approved),
+            None => Ok(()),
+        }
+    }
+
+    /// Answer the open confirmation, if any.
+    fn answer_confirm(&mut self, approved: bool) -> Result<(), String> {
+        let Some(confirm_id) = self.withdraw_confirm() else {
+            return Ok(());
+        };
+        let approved = approved && !self.stopped;
+        self.log.push(format!("confirm {approved:?}"));
+        self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id, approved })
+    }
+
+    /// Take the open confirmation off the screen without answering it.
+    fn withdraw_confirm(&mut self) -> Option<String> {
+        let (id, _) = self.asked.take()?;
+        if let Some(ui) = self.confirmer.as_mut() {
+            ui.close(&id);
+        }
+        Some(id)
     }
 
     /// Run queued commands up to a `wait` that is not over, and send their
@@ -564,8 +658,17 @@ impl<T: Transport> Client<T> {
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
-        let target = self.binding();
-        safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        // The opened app is gone: say so (the planner can open it again).
+        if self
+            .acting
+            .is_some_and(|t| self.b.probe.start_time(t.pid) != Some(t.start_time))
+        {
+            self.acting = None;
+        }
+        let target = self.binding().or(self.acting);
+        // `open` needs no target: in a full-screen session it picks one.
+        let bound = target.is_some() || matches!(line, Line::Open { .. });
+        safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, bound)?;
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -666,9 +769,11 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`), which is running already: no
+    /// second instance starts, as it would not be the bound one. A full-screen
+    /// session opens apps, folders and links, and its input then goes to the
+    /// app opened last, as on macOS. Dry-run only plans it.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -678,7 +783,26 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        if let Some(target) = self.binding() {
+            let visible = self
+                .b
+                .capture
+                .windows()
+                .iter()
+                .any(|w| w.owner == target && w.on_screen);
+            return if visible {
+                Ok(json!({ "via": "workspace", "open": OpenKind::App.as_str() }))
+            } else {
+                Err("open_failed: the shared app has no visible window".into())
+            };
+        }
+        let found = self.b.open.resolve(name)?;
+        let app = self.b.open.open(&found)?;
+        if found.kind != OpenKind::Folder {
+            // Never the app used before: the next keys are not for it.
+            self.acting = app;
+        }
+        Ok(json!({ "via": "workspace", "open": found.kind.as_str() }))
     }
 
     /// A line that draws or points, when this client has an overlay: place
@@ -759,6 +883,9 @@ impl<T: Transport> Client<T> {
         display: (Rect, f64),
         element: Option<AxElement>,
     ) -> Result<(), String> {
+        if self.asked.is_some() {
+            return Err("draw_paused: the user is answering a confirmation".into());
+        }
         let target = self.binding();
         let o = self.b.overlay.as_mut().ok_or("no overlay")?;
         let mut item = Item::new(spec, place, display, o.measure());
@@ -940,6 +1067,7 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.answer_confirm(false)?;
                 NackScope::Escape
             }
         };

@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::ask::{CONSENT_WAIT, Question, SharedParent};
+
 /// The file the accepted recipients live in, under `~/.freefall`.
 pub const FILE: &str = "client-consent.json";
 
@@ -30,6 +32,8 @@ pub struct Gate {
     /// Shows the question and reads the answer. None: no one can answer
     /// (no terminal, end of input).
     ask: Ask,
+    /// `--ask-parent`: the program that started this client asks instead.
+    parent: Option<SharedParent>,
     /// What is shared and how to stop, printed once the user said yes.
     sharing: Option<String>,
 }
@@ -45,8 +49,17 @@ impl Gate {
             path,
             yes,
             ask,
+            parent: None,
             sharing: None,
         }
+    }
+
+    /// The gate of a run another program started: that program shows the
+    /// recipients and answers. Kept in the same file as the terminal's.
+    pub fn parent(path: Option<PathBuf>, yes: bool, parent: SharedParent) -> Self {
+        let mut gate = Gate::new(path, yes, Box::new(|_| None));
+        gate.parent = Some(parent);
+        gate
     }
 
     /// Print `line` (what is shared, how to stop) after the yes, not before
@@ -113,7 +126,18 @@ impl Gate {
                  while this run lasts.{changed} No screen is sent before you accept. \
                  Press Enter to accept, or type n and Enter to stop: "
             );
-            let answer = (self.ask)(&question);
+            let answer = match &self.parent {
+                Some(parent) => {
+                    let yes = parent.borrow_mut().wait(&Question {
+                        id: "consent".into(),
+                        kind: "consent",
+                        text: whom.clone(),
+                        seconds: CONSENT_WAIT.as_secs(),
+                    });
+                    Some(if yes { "y" } else { "n" }.to_string())
+                }
+                None => (self.ask)(&question),
+            };
             let yes = answer.as_deref().is_some_and(|a| {
                 let a = a.trim().to_ascii_lowercase();
                 a.is_empty() || a == "y" || a == "yes"

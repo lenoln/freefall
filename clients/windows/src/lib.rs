@@ -15,6 +15,8 @@
 //!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
 //! - drawing: one see-through window per drawing, painted with Direct2D; never
 //!   over a password field (`freefall_client_core::draw`, `win::overlay`).
+//! - open: `open "name"` starts an app of the Start menu, a plain folder or a
+//!   web link without taking the focus ([`open`], `win::open`).
 //! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
 //!   everything, user input takes over ([`hooks`], `win::monitor`).
 //!
@@ -27,13 +29,13 @@ pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod open;
 pub mod uia;
 pub mod winlist;
 
 #[cfg(windows)]
 pub mod win;
 
-use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
@@ -48,6 +50,7 @@ pub const CLIENT_NAME: &str = concat!(
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
+        None if a.any_app => "your full screen (display 1), and may open apps and act in the one it opened,".into(),
         None => "your full screen (display 1)".into(),
     };
     format!(
@@ -138,14 +141,16 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
+    let (gate, confirm) = runner::questions(a);
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
         // What is shared, printed once the user said yes.
-        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        consent: Some(gate.sharing(disclosure(a))),
         owner_token,
+        confirm,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -155,8 +160,9 @@ fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
-        consent: Some(Gate::terminal(a.yes)),
+        consent: Some(runner::questions(a).0),
         owner_token,
+        confirm: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }

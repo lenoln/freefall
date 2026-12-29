@@ -157,6 +157,7 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token: None,
+        confirm: None,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }
@@ -291,6 +292,7 @@ mod linux {
                         input,
                         probe: Box::new(ProcProbe),
                         overlay: None,
+                        open: Box::new(freefall_client_core::backend::NoOpener),
                     },
                     target,
                     monitor,
@@ -325,6 +327,7 @@ mod linux {
                         input,
                         probe: Box::new(ProcProbe),
                         overlay: None,
+                        open: Box::new(freefall_client_core::backend::NoOpener),
                     },
                     target,
                     monitor,

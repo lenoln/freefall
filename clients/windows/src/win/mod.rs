@@ -6,6 +6,7 @@ pub mod capture;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
+pub mod open;
 pub mod overlay;
 pub mod probe;
 
@@ -59,5 +60,6 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
             .inspect_err(|e| eprintln!("drawing is off: {e}"))
             .ok()
             .map(|o| Box::new(o) as Box<dyn Overlay>),
+        open: Box::new(open::WinOpener),
     })
 }
