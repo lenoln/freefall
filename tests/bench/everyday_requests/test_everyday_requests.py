@@ -115,15 +115,14 @@ async def run_case(case: Case, monkeypatch, timeout: float = 20.0) -> tuple[Fake
                 nonlocal state
                 while s.job is None:
                     await asyncio.sleep(0.01)
-                late = 0
                 while True:
+                    # Checked before the receive: the last events go out just before
+                    # the job ends, so a wait that began earlier may have missed them.
+                    ended = s.job.done()
                     try:
                         raw = await asyncio.wait_for(ws.recv(), 0.05)
                     except TimeoutError:
-                        # The job can end before its last task.updated arrives here (seen on
-                        # slow Windows runners): wait up to a second for it, then judge.
-                        late += s.job.done()
-                        if late and (state not in ("none", "active") or late > 20):
+                        if ended:
                             return
                         continue
                     if isinstance(raw, bytes):

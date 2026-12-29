@@ -237,8 +237,17 @@ pub fn find_target(
 /// The executable that hosts console programs on Windows 11 (public #919).
 const TERMINAL: &str = "WindowsTerminal";
 
-/// Names Private mode never binds, whatever is on screen: each one draws
-/// windows that belong to other programs.
+/// Freefall PT, the window that shows this client's confirmations.
+const CONFIRMING_APP: &str = "Freefall-PT";
+
+/// Executables (file stem) no session ever acts in.
+pub fn never_bound(stem: &str) -> bool {
+    refusal(stem).is_some()
+}
+
+/// Names Private mode never binds, whatever is on screen: hosts that draw
+/// windows of other programs, and the window that approves the agent's own
+/// risky actions.
 fn refusal(name: &str) -> Option<String> {
     // Windows Terminal holds many tabs, each running its own program, so
     // binding it could show or type into the wrong tab (public #919).
@@ -260,6 +269,11 @@ fn refusal(name: &str) -> Option<String> {
              app, so the agent could see another app. Name the Store app itself instead (for \
              example Notepad or CalculatorApp)"
                 .to_string(),
+        );
+    }
+    if exe_matches(name, CONFIRMING_APP) {
+        return Some(
+            "Freefall cannot act in Freefall PT: it is where you approve or deny what the agent does".to_string(),
         );
     }
     None

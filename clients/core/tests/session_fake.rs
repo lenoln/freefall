@@ -819,11 +819,136 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let r = command(&mut brain, &mut c, open("Notepad", "background"));
     assert_eq!(r[0]["error"], json!("off_target_app"));
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
-    assert_eq!(
-        r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
+    assert_eq!(r[0]["observed"], json!({"via": "workspace", "open": "app"}));
+    assert!(
+        h.opened.borrow().is_empty(),
+        "the shared app runs already: no second one"
     );
     assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn a_full_screen_background_session_acts_only_on_the_app_it_opened() {
+    let (mut c, mut brain, h) = session(Mode::Background, false);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let line = |l: &str| json!([{"cmd_id": "c1", "line": l, "frame_seq": 1, "mode": "background"}]);
+    let r = command(&mut brain, &mut c, line("type \"hi\""));
+    assert_eq!(r[0]["error"], json!("no_target_app"));
+    let r = command(&mut brain, &mut c, line("open \"Nothing like it\""));
+    assert_eq!(r[0]["error"], json!("open_not_found"));
+
+    *h.open_app.borrow_mut() = Some(APP);
+    h.alive.borrow_mut().insert(APP.pid, APP.start_time);
+    let r = command(&mut brain, &mut c, line("open \"Notepad\""));
+    assert_eq!(r[0]["observed"], json!({"via": "workspace", "open": "app"}));
+    let r = command(&mut brain, &mut c, line("type \"hi\""));
+    assert_eq!(r[0]["observed"]["via"], json!("pid-events"), "delivered to that app");
+
+    // A folder keeps the app; an app whose window is not known takes it away.
+    let r = command(&mut brain, &mut c, line("open \"Downloads\""));
+    assert_eq!(r[0]["observed"]["open"], json!("folder"));
+    assert_eq!(command(&mut brain, &mut c, line("type \"hi\""))[0]["ok"], json!(true));
+    *h.open_app.borrow_mut() = None;
+    command(&mut brain, &mut c, line("open \"Notepad\""));
+    let r = command(&mut brain, &mut c, line("type \"hi\""));
+    assert_eq!(r[0]["error"], json!("no_target_app"));
+
+    // The app exits: its pid may be anyone's next.
+    *h.open_app.borrow_mut() = Some(APP);
+    command(&mut brain, &mut c, line("open \"Notepad\""));
+    h.alive.borrow_mut().clear();
+    let r = command(&mut brain, &mut c, line("type \"hi\""));
+    assert_eq!(r[0]["error"], json!("no_target_app"));
+    assert_eq!(h.opened.borrow().len(), 4);
+}
+
+type Shown = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+/// A session whose confirmations go to a parent program: what it was sent,
+/// and where its answers go in.
+fn asking() -> (Client<MemTransport>, Brain, Shown, std::sync::mpsc::Sender<String>) {
+    use freefall_client_core::ask::Parent;
+    let (mut c, brain, _) = session(Mode::Background, true);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let shown = Shown::default();
+    let log = shown.clone();
+    c.set_confirmer(Box::new(Parent::new(rx, Box::new(move |l| log.borrow_mut().push(l)))));
+    (c, brain, shown, tx)
+}
+
+fn risky(id: &str, countdown: f64) -> Value {
+    json!({"confirm_id": id, "cmd_id": "c1", "summary": "press #2 (button \"Delete\")", "countdown_s": countdown})
+}
+
+#[test]
+fn the_users_answer_on_screen_is_the_reply_and_nothing_goes_out_before_it() {
+    let (mut c, mut brain, shown, tx) = asking();
+    for (id, said, approved) in [("k1", "yes", true), ("k2", "no", false)] {
+        brain.say("confirm.request", risky(id, 60.0));
+        c.pump(T).unwrap();
+        assert!(shown.borrow().last().unwrap().contains(id), "{shown:?}");
+        c.pump(T).unwrap();
+        assert!(brain.idle(), "no answer yet, no reply");
+        tx.send("other yes".into()).unwrap();
+        c.pump(T).unwrap();
+        assert!(brain.idle(), "an answer to another question is not one");
+        tx.send(format!("{id} {said}")).unwrap();
+        c.pump(T).unwrap();
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": id, "approved": approved})
+        );
+        assert_eq!(*shown.borrow().last().unwrap(), format!("ask-closed: {id}"));
+    }
+}
+
+#[test]
+fn silence_esc_twice_and_a_gone_parent_deny() {
+    let denied = |brain: &mut Brain, id: &str| {
+        assert_eq!(
+            brain.expect("confirm.reply"),
+            json!({"confirm_id": id, "approved": false})
+        );
+    };
+    // Time is up: a yes that comes too late does not count.
+    let (mut c, mut brain, _, tx) = asking();
+    brain.say("confirm.request", risky("late", 1.0));
+    c.pump(T).unwrap();
+    std::thread::sleep(Duration::from_millis(1050));
+    tx.send("late yes".into()).unwrap();
+    c.pump(T).unwrap();
+    denied(&mut brain, "late");
+
+    // Esc twice while the question is open.
+    brain.say("confirm.request", risky("esc", 60.0));
+    c.pump(T).unwrap();
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
+    c.on_user_event(esc(1.0)).unwrap();
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    denied(&mut brain, "esc");
+
+    // The window that asks is gone.
+    let (mut c, mut brain, _, tx) = asking();
+    drop(tx);
+    brain.say("confirm.request", risky("gone", 60.0));
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    denied(&mut brain, "gone");
+
+    // The task ended: the question leaves the screen, and no reply is owed.
+    let (mut c, mut brain, shown, _tx) = asking();
+    brain.say("confirm.request", risky("over", 60.0));
+    c.pump(T).unwrap();
+    brain.say("computer.label.updated", json!({"label": "Listening"}));
+    c.pump(T).unwrap();
+    assert_eq!(*shown.borrow().last().unwrap(), "ask-closed: over");
+    assert!(brain.idle());
 }
 
 #[test]
