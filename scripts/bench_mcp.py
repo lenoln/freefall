@@ -52,6 +52,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from io import BytesIO
 from pathlib import Path
+from typing import TextIO
 
 from PIL import Image, ImageDraw
 
@@ -106,7 +107,7 @@ def split(
 # ------------------------------------------------------------------ the brain process
 
 
-def run_brain(args) -> None:
+def run_brain(args, log: TextIO) -> None:
     """The real brain with sleeping stand-ins, writing its spans as JSON lines."""
     from freefall.brain import Brain
     from freefall.capture.ring import FrameRing
@@ -119,7 +120,6 @@ def run_brain(args) -> None:
     from freefall.server.session import Session
 
     rng = random.Random(args.seed)
-    log = open(args.spans, "a", encoding="utf-8")  # noqa: SIM115 - open until the process ends
     in_gate = contextvars.ContextVar("in_gate", default=False)
     watching = contextvars.ContextVar("watching", default=False)
 
@@ -651,7 +651,8 @@ def main() -> int:
         ap.add_argument(name, type=int if name == "--port" else str, help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.role == "brain":
-        run_brain(args)
+        with open(args.spans, "a", encoding="utf-8") as log:
+            run_brain(args, log)
         return 0
     results = asyncio.run(bench(args))
     hidden = ("scratch", "role", "port", "spans", "pointer")  # no local paths in shared results
