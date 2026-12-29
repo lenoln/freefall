@@ -286,7 +286,7 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
-### Executar ações na versão 2.7
+### Executar ações na versão 2.7.1
 
 O Freefall pode agir de verdade em um aplicativo, em segundo plano, sem mover o
 seu ponteiro.
@@ -294,8 +294,10 @@ seu ponteiro.
 1. Marque **Executar ações** e escolha onde agir. **Abrir o que for preciso**
    compartilha a tela inteira e deixa o Freefall abrir aplicativos, pastas e
    links. Um aplicativo da lista limita a captura e as ações às janelas dele.
-2. Escreva a tarefa, marque a autorização e clique em **Executar**. A
-   autorização vale para uma execução.
+2. Escreva ou dite a tarefa, marque a autorização e clique em **Executar**. A
+   autorização vale para uma execução e é desmarcada quando o texto muda. Sem
+   ela, o Freefall mostra a tarefa e pergunta antes de executar. Se faltar outra
+   coisa, uma mensagem diz o quê.
 3. Na primeira vez, uma janela mostra quem recebe os dados. Nada é enviado
    antes de você aceitar.
 4. Ações arriscadas, como enviar, excluir ou comprar, abrem uma janela com a
@@ -304,8 +306,14 @@ seu ponteiro.
 5. Para interromper, pressione **Esc duas vezes** ou clique em **Parar**. O que
    já foi feito não é desfeito.
 
+Enquanto **Executar ações** estiver marcado, o topo da janela mostra **MODO
+AÇÕES** e as próximas tarefas também são executadas, cada uma com sua
+autorização. Desmarque para voltar à conversa. Se outro Freefall estiver aberto,
+a ação usa um cérebro próprio, sem precisar fechar nada.
+
 As ações usam o modelo configurado no cliente do Freefall, não o escolhido em
-**IA e configurações**. Por isso a opção fica desativada com Ollama ou LM Studio.
+**IA e configurações**. Por isso não executam com Ollama ou LM Studio. O modo de
+voz só conversa: para falar uma ação, dite no campo de texto da janela principal.
 Alguns aplicativos não aceitam entrada em segundo plano, e atalhos com Ctrl, Alt
 ou Win não funcionam nesse modo. O Freefall não age no Windows Terminal nem na
 própria janela dele.
