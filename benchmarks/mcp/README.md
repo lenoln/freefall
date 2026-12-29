@@ -38,6 +38,25 @@ workflow runs the same command on a GitHub Windows runner.
 - The first call after start. Three warm-up calls per tool are kept in the raw
   file, marked `warmup`, and left out of the table.
 
+## Windows runner
+
+GitHub `windows-latest`: AMD64, 4 CPUs, Windows Server 2025, Python 3.12.10, 2026-12-29, same
+simulated times as below. A shared server, not a user's PC. The raw calls are the artifact of
+[the run](https://github.com/lenoln/freefall/actions/runs/52597626091), kept for 30 days.
+
+| tool | total p50 / p95 | **own p50 / p95** | own: mcp | own: brain | safety: gate rules | safety: decider (simulated) | model (simulated) | app (simulated) | own + gate p95 < 200 | ok |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| freefall_observe | 12.4 / 15.4 | 12.4 / 15.4 | 14.2 | 1.2 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
+| freefall_tasks | 8.4 / 10.0 | 8.4 / 10.0 | 9.8 | 0.2 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
+| freefall_task_status | 6.3 / 7.5 | 6.3 / 7.5 | 7.4 | 0.1 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
+| freefall_set_mode | 6.2 / 7.2 | 6.2 / 7.2 | 7.2 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 101/101 |
+| freefall_decide | 415.7 / 463.7 | 9.5 / 10.4 | 9.8 | 0.6 | 0.0 | 0.0 | 453.9 | 0.0 | yes | 101/101 |
+| freefall_act | 446.8 / 554.0 | 11.0 / 18.5 | 9.6 | 3.2 | 0.7 | 457.3 | 0.0 | 103.0 | yes | 101/101 |
+| freefall_point | 606.6 / 686.1 | 32.8 / 50.0 | 9.8 | 40.7 | 0.6 | 331.4 | 301.8 | 131.1 | yes | 101/101 |
+| freefall_run_task | 7.9 / 11.4 | 7.9 / 11.4 | 7.0 | 2.8 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 100/100 |
+| freefall_stop | 19.7 / 22.8 | 19.7 / 22.8 | 14.7 | 7.4 | 0.0 | 0.0 | 0.0 | 0.0 | yes | 100/100 |
+| run_task until the task ends | 2285.2 / 2452.2 | 10.5 / 11.9 | 6.1 | 6.2 | 0.7 | 454.0 | 1785.0 | 234.9 | yes | 30/30 |
+
 ## Linux container
 
 **Not Windows numbers.** They show the split and the order of magnitude, on a
