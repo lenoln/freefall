@@ -46,11 +46,14 @@ def test_photo_provider(monkeypatch, server, info, error):
             assert json["messages"][-1]["images"] == ["AAAA"]
             assert json["options"]["num_ctx"] == 8192 and json["keep_alive"] == "7m"
             assert json.get("think") is (False if "thinking" in info["capabilities"] else None)
-            return httpx.Response(200, content=(
-                b'{"message":{"thinking":"private"}}\n'
-                b'{"message":{"content":"o"}}\n'
-                b'{"message":{"content":"k"},"eval_count":2,"done":true}\n'
-            ))
+            return httpx.Response(
+                200,
+                content=(
+                    b'{"message":{"thinking":"private"}}\n'
+                    b'{"message":{"content":"o"}}\n'
+                    b'{"message":{"content":"k"},"eval_count":2,"done":true}\n'
+                ),
+            )
         assert url == root + "/v1/chat/completions"
         assert set(json) == {"model", "messages"}
         assert headers.get("Authorization") == ("Bearer test-key" if cloud else None)
