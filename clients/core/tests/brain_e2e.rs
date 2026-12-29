@@ -394,3 +394,77 @@ fn a_brain_this_launch_did_not_start_is_named_unverified() {
         "{out:?}"
     );
 }
+
+/// A spoken request to the real brain with its scripted live model: the sound
+/// goes in, the model's actions come back, and the microphone closes.
+#[test]
+fn a_live_conversation_hears_acts_and_ends() {
+    use freefall_client_core::fakes::FakeAudio;
+    use freefall_client_core::live::CHUNK;
+    use freefall_client_core::runner::{RunHooks, parse_args, run_with_output};
+
+    let Some(b) = brain() else { return };
+    let args: Vec<String> = [
+        "--fake",
+        "--brain",
+        &b.url,
+        "--private",
+        "FixtureApp",
+        "--live",
+        "fake:fixture",
+        "--seconds",
+        "3",
+    ]
+    .map(String::from)
+    .into();
+    let a = parse_args(&args).unwrap();
+    let audio = FakeAudio::default();
+    let (mut backends, h) = fakes::backends(Some(APP));
+    h.tree.borrow_mut().push(AxNode {
+        role: "field".into(),
+        title: Some("search field".into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [100, 100, 200, 30],
+        ..Default::default()
+    });
+    backends.audio = Some(Box::new(audio.clone()));
+    // A second of a loud tone, then silence.
+    let tone: Vec<u8> = (0..CHUNK / 2)
+        .flat_map(|n| if n / 30 % 2 == 0 { 9000i16 } else { -9000 }.to_le_bytes())
+        .collect();
+    let mut sound = vec![tone; 25];
+    sound.extend(vec![vec![0; CHUNK]; 25]);
+    *audio.mic.borrow_mut() = sound;
+    let mut out = Vec::new();
+    run_with_output("freefall-test/0.1", &a, backends, RunHooks::fake(), |l| out.push(l)).unwrap();
+    let has = |what: &str| out.iter().any(|l| l.contains(what));
+    assert!(has("live: fake:fixture hears your microphone"), "{out:?}");
+    assert!(has("you: (utterance 1)"), "{out:?}");
+    assert!(has("ok=true"), "the model's lines ran: {out:?}");
+    assert!(has("live: ended after 3 s"), "{out:?}");
+    assert!(!*audio.open.borrow());
+}
+
+#[test]
+fn a_live_model_that_does_not_start_says_why() {
+    use freefall_client_core::fakes::FakeAudio;
+    use freefall_client_core::runner::{parse_args, run};
+
+    let Some(b) = brain() else { return };
+    let args: Vec<String> = ["--fake", "--brain", &b.url, "--live", "gemini-live"]
+        .map(String::from)
+        .into();
+    let a = parse_args(&args).unwrap();
+    let mut backends = fakes::backends(None).0;
+    assert!(
+        run("freefall-test/0.1", &a, fakes::backends(None).0)
+            .unwrap_err()
+            .contains("no microphone support")
+    );
+    let audio = FakeAudio::default();
+    backends.audio = Some(Box::new(audio.clone()));
+    let e = run("freefall-test/0.1", &a, backends).unwrap_err();
+    assert!(!e.is_empty() && !e.contains("did not answer"), "{e}");
+    assert!(!*audio.open.borrow());
+}

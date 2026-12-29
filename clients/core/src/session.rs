@@ -12,8 +12,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::disclosure;
 use crate::draw::{self, Item, Placement, Rect, Shape, Show, Spec, geometry};
 use crate::lines::{self, Line};
+use crate::live::{self, Live};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
@@ -149,6 +151,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    voice_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -162,6 +165,7 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    live: Live,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -186,6 +190,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            voice_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -196,6 +201,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            live: Live::Off,
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -245,6 +251,9 @@ impl<T: Transport> Client<T> {
             }
             // Drive mode clicks at screen points: no drawing may catch one.
             lock(&o.store()).click_through = self.cfg.mode == Mode::Drive;
+        }
+        if self.b.audio.is_some() {
+            capabilities.extend(CAPABILITIES[4..].iter().map(|c| c.to_string()));
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -318,6 +327,123 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Ask the brain for a live voice conversation with `provider`. The
+    /// microphone opens only once the brain says that it is on.
+    pub fn start_live(&mut self, provider: &str, speak: bool) -> Result<(), String> {
+        if self.b.audio.is_none() {
+            return Err("this client has no microphone support, so no Live".into());
+        }
+        if self.stopped {
+            return Err("stopped by the user".into());
+        }
+        self.live = Live::Asked {
+            provider: provider.into(),
+            speak,
+        };
+        let start = LiveStart {
+            provider: Some(provider.into()),
+            speak: Some(speak),
+        };
+        self.send(ev::LIVE_START, &start)
+    }
+
+    /// Close the microphone and the speaker first, then tell the brain.
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        let was = std::mem::replace(&mut self.live, Live::Off);
+        if let Some(a) = &mut self.b.audio {
+            a.close();
+        }
+        if was == Live::Off {
+            return Ok(());
+        }
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    pub fn live(&self) -> &Live {
+        &self.live
+    }
+
+    fn live_state(&mut self, s: &LiveState) -> Result<(), String> {
+        if !s.on {
+            self.live = Live::Off;
+            if let Some(a) = &mut self.b.audio {
+                a.close();
+            }
+            return Ok(());
+        }
+        // Never asked for, or already stopped: the microphone stays closed.
+        let Live::Asked { provider, speak } = &self.live else {
+            return match self.live {
+                Live::On { .. } => Ok(()),
+                _ => self.send(ev::LIVE_STOP, &json!({})),
+            };
+        };
+        // A fallback model is fine, another company was not accepted.
+        let started = s.provider.as_deref().unwrap_or_default();
+        let to = |spec: &str| disclosure::recipient(spec, &|_| None);
+        let on = Live::On {
+            fps: s.fps.filter(|f| f.is_finite()).unwrap_or(1.0).clamp(0.2, 5.0),
+            speak: *speak,
+        };
+        let opened = if to(started) != to(provider) {
+            Err(format!("Live started with {started:?} instead of {provider:?}"))
+        } else {
+            self.b
+                .audio
+                .as_mut()
+                .ok_or("no microphone".into())
+                .and_then(|a| a.listen())
+        };
+        if let Err(e) = opened {
+            self.stop_live()?;
+            return Err(e);
+        }
+        self.live = on;
+        Ok(())
+    }
+
+    /// What the microphone heard, on its way to the live model.
+    fn send_voice(&mut self) -> Result<(), String> {
+        if self.stopped || !matches!(self.live, Live::On { .. }) {
+            return Ok(());
+        }
+        let Some(audio) = &mut self.b.audio else {
+            return Ok(());
+        };
+        let heard = match audio.heard() {
+            Ok(h) => h,
+            Err(e) => {
+                self.stop_live()?;
+                return Err(e);
+            }
+        };
+        for pcm in heard {
+            self.voice_seq = self.voice_seq.wrapping_add(1);
+            let packet = media::encode(MediaKind::AudioIn, self.now(), self.voice_seq, &pcm);
+            self.t.send_binary(packet)?;
+        }
+        Ok(())
+    }
+
+    /// The agent's voice, only while Live runs with spoken replies on.
+    fn play(&mut self, packet: &[u8]) {
+        if self.stopped || !matches!(self.live, Live::On { speak: true, .. }) {
+            return;
+        }
+        let Ok((MediaKind::VoiceOut, _, _, pcm)) = media::decode(packet) else {
+            return;
+        };
+        if let Some(audio) = &mut self.b.audio
+            && let Err(e) = audio.play(pcm)
+        {
+            // Said once: the conversation goes on in writing.
+            self.log.push(format!("no spoken replies: {e}"));
+            if let Live::On { speak, .. } = &mut self.live {
+                *speak = false;
+            }
+        }
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -426,12 +552,21 @@ impl<T: Transport> Client<T> {
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         self.send_draw_events()?;
+        self.send_voice()?;
+        // The microphone fills a chunk every 40 ms.
+        let timeout = match self.live {
+            Live::On { .. } => timeout.min(Duration::from_millis(live::CHUNK_MS)),
+            _ => timeout,
+        };
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(b)) => {
+                self.play(&b);
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
@@ -493,7 +628,15 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::LiveState(s) => self.live_state(s)?,
+            BrainEvent::LiveActivity(a) => {
+                if a.interrupted == Some(true)
+                    && let Some(audio) = &mut self.b.audio
+                {
+                    audio.flush();
+                }
+            }
+            BrainEvent::TaskUpdated(_) | BrainEvent::LiveTranscript(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -940,6 +1083,8 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                // The microphone closes even if the brain cannot be told.
+                let _ = self.stop_live();
                 NackScope::Escape
             }
         };
@@ -987,10 +1132,11 @@ impl<T: Transport> Client<T> {
     }
 }
 
-/// Exit, an error or a panic: never leave a key or button down.
+/// Exit, an error or a panic: never leave a key, a button or the microphone on.
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
+        let _ = self.stop_live();
     }
 }
 

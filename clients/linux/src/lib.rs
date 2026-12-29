@@ -291,6 +291,8 @@ mod linux {
                         input,
                         probe: Box::new(ProcProbe),
                         overlay: None,
+                        // TODO(live): no microphone backend yet, so no `live` capability.
+                        audio: None,
                     },
                     target,
                     monitor,
@@ -325,6 +327,8 @@ mod linux {
                         input,
                         probe: Box::new(ProcProbe),
                         overlay: None,
+                        // TODO(live): no microphone backend yet, so no `live` capability.
+                        audio: None,
                     },
                     target,
                     monitor,
