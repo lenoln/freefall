@@ -173,12 +173,47 @@ internal sealed partial class Freefall
         }
     }
 
-    void ShowTurn(Turn turn, bool success)
+    // Writes the question and the heading of the answer. Returns where they start.
+    int ShowQuestion(string question, bool captured, bool success)
     {
         if (turns.Count == 0 && reply.Text.Replace("\r", "") == Welcome) reply.Clear();
-        WriteRun(turn.screen ? "VOCÊ   /   TELA\n" : "VOCÊ\n", tag, Teal);
-        WriteRun(turn.question + "\n\n", bodyFont, Ink);
+        reply.Select(reply.TextLength, 0);
+        int start = reply.SelectionStart;
+        WriteRun(captured ? "VOCÊ   /   TELA\n" : "VOCÊ\n", tag, Teal);
+        WriteRun(question + "\n\n", bodyFont, Ink);
         WriteRun(success ? "FREEFALL\n" : "AVISO\n", tag, success ? Teal : Color.Firebrick);
+        return start;
+    }
+
+    // Where the answer being received starts, or -1. ShowTurn replaces it with the final turn.
+    int partial = -1;
+
+    void ShowPartial(string question, bool captured, string text)
+    {
+        if (partial < 0) {
+            partial = ShowQuestion(question, captured, true);
+            state.Text = "Respondendo  •  " + prefs.Server;
+        }
+        WriteRun(text, bodyFont, Ink);
+        reply.SelectionStart = reply.TextLength;
+        reply.ScrollToCaret();
+    }
+
+    void RemovePartial()
+    {
+        if (partial < 0) return;
+        // A read-only RichTextBox ignores the deletion of a selection.
+        reply.ReadOnly = false;
+        reply.Select(partial, reply.TextLength - partial);
+        reply.SelectedText = "";
+        reply.ReadOnly = true;
+        partial = -1;
+    }
+
+    void ShowTurn(Turn turn, bool success)
+    {
+        RemovePartial();
+        ShowQuestion(turn.question, turn.screen, success);
         if (success) Markdown(turn.answer);
         else WriteRun(turn.answer + "\n", bodyFont, Ink);
         WriteRun("\n", bodyFont, Ink);

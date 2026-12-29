@@ -108,6 +108,7 @@ internal sealed partial class Freefall
         settings.Click += delegate {
             Silence();
             using (var dialog = new SettingsDialog(this)) dialog.ShowDialog(this);
+            Warm();
         };
         RefreshProvider();
     }

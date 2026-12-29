@@ -200,8 +200,58 @@ internal sealed partial class Freefall
         File.Delete(PrefFile);
     }
 
+    // The test executable also stands in for Python and answers with the worker's events.
+    async Task CheckWorker()
+    {
+        python = Application.ExecutablePath;
+        prefs = new Preferences { Server = Ollama, TextModel = "texto", Vision = "foto" };
+        save.Checked = false;
+        Warm();
+        var first = worker;
+        if (first == null) throw new Exception("Worker not started");
+        task.Text = "um";
+        var pending = Chat();
+        for (int i = 0; i < 100 && !reply.Text.Contains("**par"); i++) await Task.Delay(20);
+        if (!reply.Text.Contains("**par") || pending.IsCompleted || active == null || !stop.Enabled || send.Enabled)
+            throw new Exception("Answer not shown while it arrives: " + reply.Text);
+        await pending;
+        if (reply.Text.Replace("\r", "") != "VOCÊ\num\n\nFREEFALL\nparcial é 1\n\n" || tokens != 7 || history.Count != 2)
+            throw new Exception("Final answer: " + reply.Text);
+        task.Text = "dois";
+        await Chat();
+        if (worker != first || !reply.Text.Contains("parcial é 2") || turns.Count != 2)
+            throw new Exception("Python must be reused: " + reply.Text);
+        task.Text = "falha";
+        await Chat();
+        if (worker != first || !reply.Text.Contains("Modelo remoto bloqueado") || turns.Count != 2)
+            throw new Exception("Worker error: " + reply.Text);
+        task.Text = "espera";
+        pending = Chat();
+        for (int i = 0; i < 100 && !reply.Text.Contains("metade"); i++) await Task.Delay(20);
+        StopClient();
+        await pending;
+        if (!reply.Text.Contains("metade") || !reply.Text.Contains("Envio interrompido.") || turns.Count != 2 ||
+            active != null || worker == null || worker == first) throw new Exception("Stop answer: " + reply.Text);
+        first = worker;
+        task.Text = "sai";
+        await Chat();
+        if (worker == first || !reply.Text.Contains("AVISO") || turns.Count != 2) throw new Exception("Dead worker: " + reply.Text);
+        worker.Kill();
+        worker.WaitForExit();
+        task.Text = "tres";
+        await Chat();
+        if (turns.Count != 3) throw new Exception("Worker that died while idle: " + reply.Text);
+        prefs = new Preferences();
+        python = null;
+        DropWorker();
+        ClearChat();
+        save.Checked = true;
+        RefreshProvider();
+    }
+
     internal async Task Check()
     {
+        await CheckWorker();
         CheckSettings();
         CheckAssistant();
         StartSession();
@@ -280,8 +330,6 @@ internal sealed partial class Freefall
         if (!body.messages[0].content.Contains("mais recente é [Análise de tela 2]") ||
             body.messages[4].content != "Texto comum" || !body.messages[6].content.StartsWith("[Análise de tela 2]"))
             throw new Exception("Screen ordering");
-        var sample = "{\"choices\":[{\"message\":{\"content\":\"Resposta!\",\"role\":\"assistant\"}}]}";
-        if (Decode(new MemoryStream(Encoding.UTF8.GetBytes(sample))) != "Resposta!") throw new Exception("JSON");
         for (int i = 0; i < 7; i++) Record("Pergunta " + i, "Resposta", true, false);
         if (Encoding.UTF8.GetString(BuildBody("Teste")).Contains("módulo visual"))
             throw new Exception("Expired screen context");
@@ -305,10 +353,31 @@ internal sealed partial class Freefall
 
 class Smoke
 {
+    static int Worker()
+    {
+        var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        string line;
+        for (int n = 1; (line = input.ReadLine()) != null; n++) {
+            if (line.Contains("\"content\":\"sai\"")) return 5;
+            if (line.Contains("\"content\":\"falha\"")) { output.WriteLine("{\"code\":18,\"status\":0}"); continue; }
+            if (line.Contains("\"content\":\"espera\"")) {
+                output.WriteLine("{\"text\":\"metade\"}");
+                System.Threading.Thread.Sleep(10000);
+            }
+            output.WriteLine("{\"text\":\"**par\"}");
+            System.Threading.Thread.Sleep(300);
+            output.WriteLine("{\"text\":\"cial** \\u00e9 " + n + "\"}");
+            output.WriteLine("{\"done\":true,\"usage\":{\"total_tokens\":7}}");
+        }
+        return 0;
+    }
+
     internal const string Example = "Descrição de \"teste\" & fim\\";
     [STAThread]
     static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "-I") return Worker();
         if (args.Length > 0) {
             if (args.Length != 4 || args[0] != "--mode" || args[1] != "dry-run" || args[2] != "--text") return 2;
             if (args[3] == "wait") System.Threading.Thread.Sleep(10000);

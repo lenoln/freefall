@@ -424,6 +424,11 @@ Ative **Analisar tela** e escolha a origem antes de autorizar.
 - Selecione uma conversa na lateral para continuar. **Nova conversa** abre uma
   conversa vazia. **Excluir conversa** remove o arquivo local após confirmação.
   Isso não apaga dados que os provedores tenham recebido.
+- A resposta aparece na conversa enquanto o modelo escreve. A formatação é
+  aplicada quando ela termina. No modo de voz, a leitura começa no fim.
+- O Python que consulta os modelos abre com a janela e atende todas as
+  perguntas. Só abre conexões quando você envia algo. **Parar** encerra esse
+  processo e abre outro.
 - A interface formata títulos, negrito, itálico, marcadores e código nas
   respostas. O código exibido não é executado.
 
@@ -434,3 +439,4 @@ O botão de autorização da interface não substitui a autorização do cliente
 
 The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs, gui/Conversation.cs, gui/VoiceSession.cs and gui/Settings.cs with the .NET Framework compiler.
 Smoke.cs is test-only and runs a fake subprocess without capturing a desktop.
+bench/Bench.cs times a question until its first text is on screen, against a fake local model.
