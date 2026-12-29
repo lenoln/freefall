@@ -169,7 +169,7 @@ internal sealed partial class Freefall
         string last = null;
         foreach (bool yes in answers) {
             for (int i = 0; i < 100 && (prompt == null || prompt.question.id == last); i++) await Task.Delay(50);
-            if (prompt == null || prompt.question.id == last) throw new Exception("No prompt on screen");
+            if (prompt == null || prompt.question.id == last) throw new Exception("No prompt on screen after " + last + ": " + reply.Text);
             last = prompt.question.id;
             if (!prompt.TopMost || prompt.ActiveControl.Text == "Aprovar") throw new Exception("Prompt defaults");
             prompt.Answer(yes, false);
@@ -381,6 +381,17 @@ internal sealed partial class Freefall
 class Smoke
 {
     internal const string Example = "Descrição de \"teste\" & fim\\";
+    // Like the client: any line that is not an answer to this question is skipped.
+    static bool Reply(string id)
+    {
+        string line;
+        while ((line = Console.ReadLine()) != null) {
+            if (line == id + " yes") return true;
+            if (line == id + " no") return false;
+        }
+        return false;
+    }
+
     // The client's side of --ask-parent.
     static int Acting(string[] args)
     {
@@ -388,11 +399,11 @@ class Smoke
         if (Array.IndexOf(args, "--ask-parent") < 0 || args[args.Length - 1] != Example) return 3;
         Console.WriteLine("session test");
         Console.WriteLine("ask: {\"id\":\"consent\",\"kind\":\"consent\",\"text\":\"OpenRouter\",\"seconds\":120}");
-        bool yes = Console.ReadLine() == "consent yes";
+        bool yes = Reply("consent");
         Console.WriteLine("ask-closed: consent");
         if (!yes) { Console.Error.WriteLine("error: no screen sent: you did not accept"); return 1; }
         Console.WriteLine("ask: {\"id\":\"k1\",\"kind\":\"confirm\",\"text\":\"press #2 (button \\\"Delete\\\")\",\"seconds\":45}");
-        yes = Console.ReadLine() == "k1 yes";
+        yes = Reply("k1");
         Console.WriteLine("ask-closed: k1");
         if (!yes) { Console.Error.WriteLine("error: task stopped"); return 1; }
         Console.WriteLine("say: Notas apagadas");

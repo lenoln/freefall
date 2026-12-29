@@ -157,7 +157,17 @@ mod tests {
     fn only_a_yes_for_this_question_approves() {
         assert_eq!(answer("k1 yes\r", "k1"), Some(true));
         assert_eq!(answer("k1 no", "k1"), Some(false));
-        for other in ["yes", "k2 yes", "k1 YES", "k1  yes", "k1 yes please", "", "k1"] {
+        for other in [
+            "\u{feff}",
+            "\u{feff}k1 yes",
+            "yes",
+            "k2 yes",
+            "k1 YES",
+            "k1  yes",
+            "k1 yes please",
+            "",
+            "k1",
+        ] {
             assert_eq!(answer(other, "k1"), None, "{other:?}");
         }
     }

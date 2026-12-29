@@ -233,8 +233,9 @@ internal sealed partial class Freefall
                 : expired ? "A confirmação expirou, e a ação não foi executada. A tarefa parou aqui."
                 : "Você negou a ação, e ela não foi executada. A tarefa parou aqui.");
             try {
-                // Bytes, not StandardInput: its encoding may start with a mark.
-                byte[] reply = Encoding.ASCII.GetBytes(question.id + (yes ? " yes\n" : " no\n"));
+                // With a UTF-8 console, .NET has already sent a byte order mark
+                // on this pipe: the first line break keeps it off the answer.
+                byte[] reply = Encoding.ASCII.GetBytes("\n" + question.id + (yes ? " yes\n" : " no\n"));
                 p.StandardInput.BaseStream.Write(reply, 0, reply.Length);
                 p.StandardInput.BaseStream.Flush();
             } catch (IOException) {} // the client ended: nothing was approved
