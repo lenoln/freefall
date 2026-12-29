@@ -1,0 +1,47 @@
+# Temporary, on this branch only (not for main): build the Windows installer
+# from main's code and keep it as a private artifact of the run.
+name: Installer
+on:
+  push:
+    branches: ["claude/project-thread-t8lgwy"]
+permissions:
+  contents: read
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  # Above the 0.3.0 that earlier builds carry, so Windows replaces them.
+  MSI_VERSION: "0.3.1"
+jobs:
+  msi:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Rust toolchain (pinned)
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Build the MSI
+        shell: pwsh
+        run: clients/windows/packaging/build-msi.ps1 -HostPython python -Version $env:MSI_VERSION
+      - name: Install, check and remove the MSI
+        shell: pwsh
+        run: |
+          $msi = "clients/windows/packaging/out/Freefall-$env:MSI_VERSION-x64.msi"
+          python -I scripts/ci/check_msi.py tables $msi
+          if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete (see above)" }
+          clients/windows/packaging/check-msi.ps1 -Msi $msi -Version $env:MSI_VERSION
+          Get-FileHash -Algorithm SHA256 $msi | Format-List
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item $msi out/Freefall-PT-2.7-x64.msi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: Freefall-PT-2.7-instalador
+          path: out/Freefall-PT-2.7-x64.msi
+          if-no-files-found: error
+          retention-days: 14
