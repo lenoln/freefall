@@ -33,7 +33,7 @@ internal sealed partial class Freefall
         Place(listen, "Ouvir", 360, 568, 100, 40);
         Place(autoRead, "Ler respostas", 474, 573, 140, 32);
         Place(floating, "Flutuante", 564, 16, 122, 32);
-        Place(shortcut, "Ctrl + Enter para enviar", 450, 388, 462, 30);
+        Place(shortcut, "Ctrl + Enter envia", 576, 388, 336, 30);
         shortcut.TextAlign = ContentAlignment.MiddleRight;
         shortcut.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
         foreach (var b in new Button[] { dictate, listen }) {
@@ -75,8 +75,8 @@ internal sealed partial class Freefall
         Shown += delegate {
             if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;
             hotkey = RegisterHotKey(Handle, HotkeyId, 0x4003, (uint)Keys.F);
-            shortcut.Text = (hotkey ? "Ctrl + Alt + F para chamar" : "Atalho global indisponível") +
-                "   •   Ctrl + Enter para enviar";
+            shortcut.Text = (hotkey ? "Ctrl + Alt + F chama" : "Atalho global indisponível") +
+                "  •  Ctrl + Enter envia";
         };
         FormClosed += delegate {
             if (hotkey) UnregisterHotKey(Handle, HotkeyId);
