@@ -68,7 +68,11 @@ internal sealed partial class Freefall
             launchDictation = delegate { requests++; return true; };
             transmit = delegate(byte[] image, VoicePanel panel, string question) {
                 if (image != null || question != "Pergunta " + (++sent)) throw new Exception("Repeated prompt");
-                panel.Result("Resposta", true);
+                host.narration = new SentenceReader(host);
+                host.narration.Feed("Primeira. Se");
+                if (mic.spoken != "Primeira." || phase != Phase.Sending) throw new Exception("Early playback");
+                host.narration.Feed("gunda");
+                panel.Result("Primeira. Segunda", true);
                 return Task.FromResult(0);
             };
             input.SelectedIndex = useLocal ? 1 : 0;
@@ -85,6 +89,8 @@ internal sealed partial class Freefall
                 else words.Text = "Pergunta " + n;
                 Submit();
                 if (phase != Phase.Speaking || sent != n) throw new Exception("No response");
+                mic.completed();
+                if (phase != Phase.Speaking || mic.spoken != "Segunda") throw new Exception("Speech queue");
                 mic.completed();
                 if (phase != Phase.Resuming) throw new Exception("No delay after playback");
                 if (n == 2) Toggle();
@@ -143,6 +149,13 @@ internal sealed partial class Freefall
         if (fake.spoken != "Dois reais" || !speaking) throw new Exception("Speech");
         autoRead.Checked = false;
         if (fake.spoken != null || speaking) throw new Exception("Stop reading");
+        narration = new SentenceReader(this);
+        narration.Feed("A taxa é 3.5 por segundo. Próxima frase. ");
+        if (fake.spoken != "A taxa é 3.5 por segundo.") throw new Exception("Decimal split");
+        var late = fake.completed;
+        Silence();
+        late();
+        if (speaking || fake.spoken != null) throw new Exception("Late audio after cancellation");
         var bytes = PhotoBody("Meu monitor", new byte[] { 1, 2, 3 });
         var photo = (PhotoRequest)new DataContractJsonSerializer(typeof(PhotoRequest)).ReadObject(new MemoryStream(bytes));
         if (photo.image != "AQID" || photo.question != "Meu monitor" ||
@@ -156,6 +169,12 @@ internal sealed partial class Freefall
         if (WakeQuestion("Freefall, qual o preço?") != "qual o preço?" ||
             WakeQuestion("Free Fall teste") != "teste" || WakeQuestion("oi") != "")
             throw new Exception("Wake phrase");
+        using (var chunks = new MemoryStream(Encoding.UTF8.GetBytes(
+            "{\"response\":\"Oi\"}\n{\"done\":true,\"load_duration\":100,\"eval_duration\":200}\n"))) {
+            var metrics = ReadBenchmark(chunks, System.Diagnostics.Stopwatch.StartNew());
+            if (!metrics.FirstToken.HasValue || metrics.load_duration != 100 || metrics.eval_duration != 200)
+                throw new Exception("Benchmark timing");
+        }
         string sample = "qwen:9b  •  GPU  •  5,6 GB";
         if (TestReport("qwen:9b", "91,1 tokens/s", "outro  •  CPU" + Environment.NewLine + sample)
             != sample + "  •  91,1 tokens/s" || TestReport("qwen:2b", "1 s", sample) != "qwen:2b  •  1 s")
@@ -221,6 +240,21 @@ internal sealed partial class Freefall
         await Chat();
         if (worker != first || !reply.Text.Contains("parcial é 2") || turns.Count != 2)
             throw new Exception("Python must be reused: " + reply.Text);
+        var voice = new FakeVoice();
+        speech = voice;
+        autoRead.Checked = true;
+        task.Text = "leia";
+        pending = Chat();
+        for (int i = 0; i < 100 && voice.spoken == null; i++) await Task.Delay(20);
+        if (voice.spoken != "Primeira." || pending.IsCompleted) throw new Exception("Read by sentence: " + voice.spoken);
+        await pending;
+        voice.completed();
+        if (voice.spoken != "Segunda" || turns.Count != 3) throw new Exception("Last sentence: " + voice.spoken);
+        voice.completed();
+        if (speaking || narration != null) throw new Exception("Narration did not end");
+        autoRead.Checked = false;
+        turns.RemoveAt(2);
+        speech = null;
         task.Text = "falha";
         await Chat();
         if (worker != first || !reply.Text.Contains("Modelo remoto bloqueado") || turns.Count != 2)
@@ -364,6 +398,13 @@ class Smoke
             if (line.Contains("\"content\":\"espera\"")) {
                 output.WriteLine("{\"text\":\"metade\"}");
                 System.Threading.Thread.Sleep(10000);
+            }
+            if (line.Contains("\"content\":\"leia\"")) {
+                output.WriteLine("{\"text\":\"Primeira. Se\"}");
+                System.Threading.Thread.Sleep(300);
+                output.WriteLine("{\"text\":\"gunda\"}");
+                output.WriteLine("{\"done\":true}");
+                continue;
             }
             output.WriteLine("{\"text\":\"**par\"}");
             System.Threading.Thread.Sleep(300);

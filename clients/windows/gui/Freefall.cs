@@ -434,7 +434,7 @@ for request in iter(sys.stdin.buffer.readline, b''):
         return "O Python do Freefall encerrou com código " + code + ". Confira a instalação.";
     }
 
-    void Record(string question, string answer, bool success, bool captured, VoicePanel voice = null)
+    void Record(string question, string answer, bool success, bool captured, VoicePanel voice = null, bool streamed = false)
     {
         ShowTurn(new Turn { question = question, answer = answer, screen = captured }, success);
         if (success) {
@@ -448,7 +448,11 @@ for request in iter(sys.stdin.buffer.readline, b''):
             return;
         }
         task.Focus();
-        if (success && autoRead.Checked) ReadLast();
+        // A streamed answer is read by sentence as it arrives, unless the user silenced it.
+        if (success && narration != null) narration.Finish(delegate(bool readOk) {
+            if (!readOk) { autoRead.Checked = false; state.Text = "Leitura indisponível"; }
+        });
+        else if (success && autoRead.Checked && !streamed) ReadLast();
     }
 
     async Task Chat(byte[] photo = null, VoicePanel voice = null, string spoken = null)
@@ -478,6 +482,10 @@ for request in iter(sys.stdin.buffer.readline, b''):
             active = p;
             state.Text = "Aguardando " + prefs.Server + "…";
             UpdateButtons();
+            if (voice != null) voice.BeginResponse();
+            if (voice == null ? autoRead.Checked : voice.ReadEnabled) narration = new SentenceReader(this);
+            var pending = new StringBuilder();
+            var shown = new Stopwatch();
             var input = p.StandardInput.BaseStream;
             await input.WriteAsync(data, 0, data.Length);
             await input.WriteAsync(new byte[] { 10 }, 0, 1);
@@ -493,7 +501,14 @@ for request in iter(sys.stdin.buffer.readline, b''):
                 WorkerEvent item = ReadEvent(line);
                 if (item.text != null) {
                     received.Append(item.text);
-                    if (voice == null) ShowPartial(question, photo != null, item.text);
+                    pending.Append(item.text);
+                    if (narration != null) narration.Feed(item.text);
+                    // The first piece is shown at once, the others at most every 45 ms.
+                    if (shown.IsRunning && shown.ElapsedMilliseconds < 45) continue;
+                    if (voice != null) voice.Partial(pending.ToString());
+                    else ShowPartial(question, photo != null, pending.ToString());
+                    pending.Clear();
+                    shown.Restart();
                     continue;
                 }
                 ended = true;
@@ -513,12 +528,13 @@ for request in iter(sys.stdin.buffer.readline, b''):
             if (!ended) DropWorker();
             if (!IsDisposed) {
                 Warm();
-                RefreshProvider();
                 if (cancelled) { ok = false; answer = "Envio interrompido."; }
+                if (!ok && narration != null) Silence();
+                RefreshProvider();
                 // Keep what was already on screen when the answer stops halfway.
                 if (!ok && voice == null && received.ToString().Trim().Length > 0)
                     answer = received.ToString().Trim() + "\n\n" + answer;
-                Record(question, answer, ok, photo != null, voice);
+                Record(question, answer, ok, photo != null, voice, true);
             }
         }
     }
@@ -526,6 +542,7 @@ for request in iter(sys.stdin.buffer.readline, b''):
     void StopClient()
     {
         if (active == null) return;
+        if (narration != null) Silence();
         try {
             // The bundled brain exits when the client closes its stdin pipe.
             if (!active.HasExited) active.Kill();

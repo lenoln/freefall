@@ -88,7 +88,8 @@ def test_photo_provider(ask, server, info, error):
             assert body["messages"][-1]["images"] == ["AAAA"]
             assert body["options"]["num_ctx"] == 8192 and body["keep_alive"] == "7m"
             assert body.get("think") is (False if "thinking" in info["capabilities"] else None)
-            return httpx.Response(200, content=ollama("ok", eval_count=2))
+            thinking = b'{"message": {"thinking": "private"}}\n'
+            return httpx.Response(200, content=thinking + ollama("ok", eval_count=2))
         assert calls[-1] == root + "/v1/chat/completions"
         assert set(body) == {"model", "messages", "stream", "stream_options"}
         assert request.headers.get("Authorization") == ("Bearer test-key" if cloud else None)

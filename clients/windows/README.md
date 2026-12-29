@@ -272,7 +272,25 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
-### Perfis do Ollama na versão 2.5
+### Voz e desempenho do Ollama na versão 2.6
+
+O texto aparece durante a geração. No modo de voz ou com **Ler respostas**
+ativado, a leitura começa por frase. A conversa contínua aguarda a última
+frase antes de reativar a escuta. Só respostas concluídas entram no histórico.
+
+Em **IA e configurações → Testes**, marque **Carregar os modelos ao abrir
+o Freefall com Ollama** e salve para solicitar a carga na próxima abertura.
+Essa opção começa desativada e pode aumentar o uso de memória. O indicador
+da janela principal consulta os modelos carregados no Ollama enquanto o
+aplicativo está ocioso.
+
+Use **Ollama → Testar velocidade** e compare os últimos 50 resultados da
+sessão em **Testes → Copiar histórico**. A carga e a geração são informadas
+pelo Ollama. O primeiro token mede a espera até o primeiro trecho visível
+e inclui a carga quando necessária. Os tempos se sobrepõem. O novo teste
+pede uma contagem por extenso em vez da resposta curta da versão anterior.
+
+### Perfis do Ollama
 
 Em **IA e configurações → Seleção de IA**, selecione **Ollama**. Abra a
 aba **Ollama**, escolha um perfil e clique em **Salvar**. Os perfis usam os
@@ -425,7 +443,7 @@ Ative **Analisar tela** e escolha a origem antes de autorizar.
   conversa vazia. **Excluir conversa** remove o arquivo local após confirmação.
   Isso não apaga dados que os provedores tenham recebido.
 - A resposta aparece na conversa enquanto o modelo escreve. A formatação é
-  aplicada quando ela termina. No modo de voz, a leitura começa no fim.
+  aplicada quando ela termina. Isso vale para Ollama, LM Studio e OpenRouter.
 - O Python que consulta os modelos abre com a janela e atende todas as
   perguntas. Só abre conexões quando você envia algo. **Parar** encerra esse
   processo e abre outro.

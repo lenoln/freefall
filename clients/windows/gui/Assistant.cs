@@ -141,7 +141,7 @@ internal sealed partial class Freefall
         dictate.Enabled = active == null && !reviewing;
         dictate.Text = recording ? "Cancelar" : "Ditar";
         listen.Text = speaking ? "Silenciar" : "Ouvir";
-        listen.Enabled = active == null && !reviewing && !recording && turns.Count > 0;
+        listen.Enabled = speaking || active == null && !reviewing && !recording && turns.Count > 0;
         displays.Enabled = active == null && !reviewing && !recording;
         floating.Enabled = active == null && !reviewing;
         if (palette != null && !palette.IsDisposed) {
@@ -153,8 +153,61 @@ internal sealed partial class Freefall
         }
     }
 
+    // Only the UI thread feeds the queue and advances playback.
+    SentenceReader narration;
+    sealed class SentenceReader
+    {
+        readonly Freefall owner;
+        string pending = "";
+        bool playing, ended, failed;
+        Action<bool> finished;
+
+        public SentenceReader(Freefall app) { owner = app; }
+
+        public void Feed(string fragment)
+        {
+            if (failed || ended) return;
+            pending += fragment;
+            Advance();
+        }
+
+        public void Finish(Action<bool> callback)
+        {
+            ended = true;
+            finished = callback;
+            Advance();
+        }
+
+        void Advance()
+        {
+            if (playing || owner.narration != this || owner.IsDisposed) return;
+            while (!failed && pending.Length > 0) {
+                var split = Regex.Match(pending, @"[.!?…]+(?=\s)|\n");
+                if (!split.Success && !ended) return;
+                int length = split.Success ? split.Index + split.Length : pending.Length;
+                string sentence = Regex.Replace(pending.Substring(0, length), @"[‘`*#]", "").Trim();
+                pending = pending.Substring(length);
+                if (sentence.Length == 0) continue;
+                try {
+                    if (owner.speech == null) owner.speech = owner.CreateSpeech();
+                    playing = true;
+                    owner.speaking = true;
+                    owner.UpdateVoice();
+                    owner.speech.Read(sentence, delegate { playing = false; Advance(); });
+                    return;
+                } catch (Exception) { playing = false; failed = true; }
+            }
+            if (!ended) return;
+            owner.narration = null;
+            owner.speaking = false;
+            owner.UpdateVoice();
+            finished(!failed);
+        }
+    }
+
     void Silence()
     {
+        narration = null;
         if (speech != null) speech.StopReading();
         speaking = false;
         UpdateVoice();
