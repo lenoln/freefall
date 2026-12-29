@@ -34,7 +34,7 @@ internal sealed partial class Freefall
         [DataMember] public int Rate = 0, Volume = 100;
 
         [DataMember] public int Context = 4096, Minutes = 5, Pixels = 1280;
-        [DataMember] public bool Think;
+        [DataMember] public bool Think, Preload;
         public int PhotoLimit { get { return Server == Ollama ? Pixels : Int32.MaxValue; } }
         [OnDeserializing]
         void Defaults(StreamingContext source) { Context = 4096; Minutes = 5; Pixels = 1280; }
@@ -96,8 +96,83 @@ internal sealed partial class Freefall
         }
     }
 
+    readonly List<string> benchmarks = new List<string>();
+    string readiness = "";
+    bool polling;
+    volatile int readinessVersion;
+
+    static string Readiness(Preferences choice, string memory)
+    {
+        var ready = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string row in memory.Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries)) {
+            int sep = row.IndexOf("  •  ", StringComparison.Ordinal);
+            if (sep > 0) ready.Add(row.Substring(0, sep));
+        }
+        return "Voz: " + (ready.Contains(choice.TextModel) ? "pronta" : "sem carga") +
+            " • Foto: " + (ready.Contains(choice.Vision) ? "pronta" : "sem carga");
+    }
+
+    async Task CheckReady(bool startup)
+    {
+        var choice = prefs;
+        if (choice.Server != Ollama || !choice.Valid() || polling || IsDisposed) return;
+        int ticket = ++readinessVersion;
+        polling = true;
+        try {
+            if (startup && choice.Preload) {
+                readiness = "Carregando modelos…";
+                RefreshProvider();
+                await Task.Run(() => {
+                    foreach (string id in new HashSet<string> { choice.TextModel, choice.Vision }) {
+                        if (ticket != readinessVersion) return;
+                        try {
+                            Inspect(choice.OllamaPort, id);
+                            Request(choice.OllamaPort, "/api/generate", new ManageRequest {
+                                model = id, keep_alive = choice.Minutes + "m",
+                                options = new ModelOptions { num_ctx = choice.Context }
+                            });
+                        } catch (Exception) { /* /api/ps reports what actually loaded. */ }
+                    }
+                });
+            }
+            string memory = await Task.Run(() => Loaded(choice.OllamaPort));
+            if (ticket == readinessVersion) readiness = Readiness(choice, memory);
+        } catch (Exception) {
+            if (ticket == readinessVersion) readiness = "Ollama indisponível";
+        } finally {
+            polling = false;
+            if (!IsDisposed && active == null && prefs == choice) RefreshProvider();
+        }
+    }
+
+    static Catalog ReadBenchmark(Stream stream, System.Diagnostics.Stopwatch watch)
+    {
+        var parser = new DataContractJsonSerializer(typeof(Catalog));
+        double? first = null;
+        using (var reader = new StreamReader(stream)) {
+            string line;
+            while ((line = reader.ReadLine()) != null) {
+                if (String.IsNullOrWhiteSpace(line)) continue;
+                double received = watch.Elapsed.TotalSeconds;
+                using (var data = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(line))) {
+                    var chunk = (Catalog)parser.ReadObject(data);
+                    if (!first.HasValue && !String.IsNullOrEmpty(chunk.response)) first = received;
+                    if (chunk.done) {
+                        chunk.FirstToken = first;
+                        return chunk;
+                    }
+                }
+            }
+        }
+        throw new InvalidDataException();
+    }
+
     void SetupSettings()
     {
+        var timer = new Timer { Interval = 15000 };
+        Shown += async delegate { timer.Start(); await CheckReady(true); };
+        timer.Tick += async delegate { if (active == null && session == null) await CheckReady(false); };
+        FormClosed += delegate { readinessVersion++; timer.Dispose(); };
         Place(settings, "IA e configurações", 16, 168, 196, 38);
         settings.Parent = reset.Parent;
         settings.FlatStyle = FlatStyle.Flat;
@@ -105,9 +180,12 @@ internal sealed partial class Freefall
         settings.BackColor = Color.FromArgb(50, 76, 91);
         settings.ForeColor = Color.White;
         settings.Font = tag;
-        settings.Click += delegate {
+        settings.Click += async delegate {
             Silence();
             using (var dialog = new SettingsDialog(this)) dialog.ShowDialog(this);
+            readiness = "";
+            RefreshProvider();
+            await CheckReady(false);
         };
         RefreshProvider();
     }
@@ -116,6 +194,7 @@ internal sealed partial class Freefall
     {
         state.AutoEllipsis = true;
         state.Text = screen.Checked ? "Analisar tela • " + prefs.Server : prefs.Server + "  •  " + prefs.TextModel;
+        if (prefs.Server == Ollama && readiness != "" && !screen.Checked) state.Text = readiness;
         if (act.Checked) state.Text = "Executar ações • confirmação ligada";
         if (!prefs.Valid()) state.Text = "Revise as configurações de IA";
         notice.Text = !prefs.Valid() ? "Selecione os modelos em IA e configurações." :
@@ -130,6 +209,8 @@ internal sealed partial class Freefall
         [DataMember] public string remote_host { get; set; }
         [DataMember] public string remote_model { get; set; }
         [DataMember] public string response { get; set; }
+        public double? FirstToken;
+        [DataMember] public long? load_duration { get; set; }
         [DataMember] public long eval_count { get; set; }
         [DataMember] public long eval_duration { get; set; }
         [DataMember] public bool done;
@@ -163,7 +244,7 @@ internal sealed partial class Freefall
         [DataMember] public int num_ctx, num_predict = 64;
     }
 
-    static Catalog Request(int port, string path, ManageRequest body = null)
+    static Catalog Request(int port, string path, ManageRequest body = null, System.Diagnostics.Stopwatch watch = null)
     {
         if (port < 1 || port > 65535) throw new ArgumentException();
         var query = WebRequest.CreateHttp("http://127.0.0.1:" + port + path);
@@ -179,6 +260,7 @@ internal sealed partial class Freefall
         using (var response = (HttpWebResponse)query.GetResponse())
         using (var stream = response.GetResponseStream()) {
             if (response.StatusCode != HttpStatusCode.OK) throw new InvalidDataException();
+            if (watch != null) return ReadBenchmark(stream, watch);
             return (Catalog)new DataContractJsonSerializer(typeof(Catalog)).ReadObject(stream);
         }
     }
@@ -264,6 +346,8 @@ internal sealed partial class Freefall
 
         readonly TabPage localTab = new TabPage("Ollama");
         readonly NumericUpDown context = new NumericUpDown(), minutes = new NumericUpDown(), pixels = new NumericUpDown();
+        readonly CheckBox preload = new CheckBox();
+        readonly TextBox reports = new TextBox { ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical };
         readonly CheckBox thinking = new CheckBox();
         readonly ComboBox target = new ComboBox();
         readonly TextBox running = new TextBox();
@@ -313,6 +397,7 @@ internal sealed partial class Freefall
                 Put(localTab, b, action, 14 + Array.IndexOf(actions, action)*171, 186, 161, 34);
                 b.Click += async delegate { await Manage(action); };
             }
+            result.ScrollBars = ScrollBars.Vertical;
             Put(localTab, result, "O teste envia apenas uma pergunta fixa de texto.", 14, 226, 338, 52);
             Put(localTab, copyTest, "Copiar resultado", 356, 230, 161, 36);
             copyTest.Enabled = false;
@@ -345,7 +430,7 @@ internal sealed partial class Freefall
             if (!ValidModel(id)) { result.Text = "Escolha um modelo instalado."; return; }
             int number = ports[Ollama];
             bool test = action == "Testar velocidade";
-            var request = new ManageRequest { model = id, keep_alive = action == "Descarregar" ? "0s" : minutes.Value + "m",
+            var request = new ManageRequest { model = id, stream = test, keep_alive = action == "Descarregar" ? "0s" : minutes.Value + "m",
                 options = new ModelOptions { num_ctx = (int)context.Value } };
             bool think = thinking.Checked;
             result.Text = action + " • " + id + "…";
@@ -354,23 +439,30 @@ internal sealed partial class Freefall
                 string message = await Task.Run(() => {
                     var info = Inspect(number, id);
                     if (test) {
-                        request.prompt = "Responda apenas com OK.";
+                        request.prompt = "Conte de um a vinte por extenso em português, separando os números por vírgula.";
                         if (info.capabilities != null && info.capabilities.Contains("thinking")) request.think = think;
                     }
                     var watch = System.Diagnostics.Stopwatch.StartNew();
-                    var response = Request(number, "/api/generate", request);
+                    var response = Request(number, "/api/generate", request, test ? watch : null);
                     watch.Stop();
                     if (!response.done) throw new InvalidDataException();
                     if (!test) return action + " • solicitação concluída.";
-                    return String.Format("{0:0.00} s no total, incluindo carga", watch.Elapsed.TotalSeconds) +
-                        (response.eval_duration > 0 ? String.Format(" • {0:0.0} tokens/s", response.eval_count * 1e9 / response.eval_duration) : "") +
-                        (String.IsNullOrWhiteSpace(response.response) ? " • sem texto final" : "");
+                    return String.Format("Total {0:0.00}s • Carga {1} • Geração {2}", watch.Elapsed.TotalSeconds,
+                        response.load_duration.HasValue ? (response.load_duration.Value / 1e9).ToString("0.00") + "s" : "—",
+                        response.eval_duration > 0 ? (response.eval_duration / 1e9).ToString("0.00") + "s" : "—") +
+                        " • 1º token " + (response.FirstToken.HasValue ? response.FirstToken.Value.ToString("0.00") + "s" : "sem texto") +
+                        (response.eval_duration > 0 ? String.Format(" • {0:0.0} tokens/s", response.eval_count * 1e9 / response.eval_duration) : "");
                 });
                 if (IsDisposed) return;
                 result.Text = message;
                 string memory = await ShowLoaded(number);
                 if (test && !IsDisposed) {
                     report = TestReport(id, message, memory);
+                    app.benchmarks.Insert(0, DateTime.Now.ToString("HH:mm:ss") + " • " + report +
+                        " • Contexto " + request.options.num_ctx + " • Thinking " +
+                        (request.think.HasValue ? (think ? "sim" : "não") : "n/d"));
+                    if (app.benchmarks.Count > 50) app.benchmarks.RemoveAt(50);
+                    reports.Text = String.Join(Environment.NewLine + Environment.NewLine, app.benchmarks);
                     copyTest.Enabled = true;
                 }
             } catch (Exception) {
@@ -392,7 +484,7 @@ internal sealed partial class Freefall
         {
             app = owner;
             var p = app.prefs;
-            Text = "Freefall PT 2.6   •   Configurações";
+            Text = "Freefall PT 2.7   •   Configurações";
             Font = owner.Font;
             ForeColor = Ink;
             ClientSize = new Size(574, 510);
@@ -404,7 +496,20 @@ internal sealed partial class Freefall
             var models = new TabPage("Seleção de IA");
             var voice = new TabPage("Voz e jogo");
             var personal = new TabPage("Memória e uso");
-            tabs.TabPages.AddRange(new TabPage[] { models, localTab, voice, personal });
+            var tests = new TabPage("Testes");
+            tabs.TabPages.AddRange(new TabPage[] { models, localTab, tests, voice, personal });
+            Put(tests, preload, "Carregar os modelos ao abrir o Freefall com Ollama", 14, 12, 510, 32);
+            preload.Checked = p.Preload;
+            Put(tests, new Label(), "Últimos 50 testes desta sessão • mais recentes primeiro", 14, 56, 510, 28);
+            Put(tests, reports, String.Join(Environment.NewLine + Environment.NewLine, app.benchmarks), 14, 88, 506, 238);
+            var copyAll = new Button();
+            Put(tests, copyAll, "Copiar histórico", 14, 338, 180, 38);
+            copyAll.Click += delegate {
+                if (reports.TextLength == 0) return;
+                try { Clipboard.SetText(reports.Text); copyAll.Text = "Copiado!"; }
+                catch (System.Runtime.InteropServices.ExternalException) { reports.Focus(); reports.SelectAll(); }
+            };
+            reports.TextChanged += delegate { copyAll.Text = "Copiar histórico"; };
             foreach (TabPage tab in tabs.TabPages) tab.BackColor = Color.White;
             foreach (var combo in new[] {chat, vision}) combo.DropDownWidth = 580;
             Put(models, new Label(), "Provedor", 18, 18, 260, 24);
@@ -560,7 +665,7 @@ internal sealed partial class Freefall
         void SaveChoice()
         {
             var next = new Preferences { Server = Provider, OllamaPort = ports[Ollama], StudioPort = ports[Studio],
-                Context = (int)context.Value, Minutes = (int)minutes.Value, Think = thinking.Checked, Pixels = (int)pixels.Value,
+                Preload = preload.Checked, Context = (int)context.Value, Minutes = (int)minutes.Value, Think = thinking.Checked, Pixels = (int)pixels.Value,
                 TextModel = chat.Text.Trim(), Vision = vision.Text.Trim(), Gamer = gamer.Checked,
                 Memory = memory.Text.Trim(), Voice = voices.SelectedIndex > 0 ? voices.Text : "",
                 Rate = (int)speed.Value, Volume = (int)volume.Value, Wake = wake.Checked };
@@ -578,6 +683,7 @@ internal sealed partial class Freefall
                 "Mudar de provedor", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             try { app.WritePrefs(next); }
             catch (Exception) { MessageBox.Show(this, "Não foi possível salvar as configurações protegidas."); return; }
+            app.readinessVersion++;
             app.prefs = next;
             if (app.speech != null) { app.speech.Dispose(); app.speech = null; }
             app.screen.Checked = false;

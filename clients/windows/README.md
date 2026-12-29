@@ -286,7 +286,7 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
-### Executar ações na versão 2.6
+### Executar ações na versão 2.7
 
 O Freefall pode agir de verdade em um aplicativo, em segundo plano, sem mover o
 seu ponteiro.
@@ -310,7 +310,25 @@ Alguns aplicativos não aceitam entrada em segundo plano, e atalhos com Ctrl, Al
 ou Win não funcionam nesse modo. O Freefall não age no Windows Terminal nem na
 própria janela dele.
 
-### Perfis do Ollama na versão 2.5
+### Voz e desempenho do Ollama na versão 2.6
+
+O texto aparece durante a geração. No modo de voz ou com **Ler respostas**
+ativado, a leitura começa por frase. A conversa contínua aguarda a última
+frase antes de reativar a escuta. Só respostas concluídas entram no histórico.
+
+Em **IA e configurações → Testes**, marque **Carregar os modelos ao abrir
+o Freefall com Ollama** e salve para solicitar a carga na próxima abertura.
+Essa opção começa desativada e pode aumentar o uso de memória. O indicador
+da janela principal consulta os modelos carregados no Ollama enquanto o
+aplicativo está ocioso.
+
+Use **Ollama → Testar velocidade** e compare os últimos 50 resultados da
+sessão em **Testes → Copiar histórico**. A carga e a geração são informadas
+pelo Ollama. O primeiro token mede a espera até o primeiro trecho visível
+e inclui a carga quando necessária. Os tempos se sobrepõem. O novo teste
+pede uma contagem por extenso em vez da resposta curta da versão anterior.
+
+### Perfis do Ollama
 
 Em **IA e configurações → Seleção de IA**, selecione **Ollama**. Abra a
 aba **Ollama**, escolha um perfil e clique em **Salvar**. Os perfis usam os

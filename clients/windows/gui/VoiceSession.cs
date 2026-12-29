@@ -93,7 +93,7 @@ internal sealed partial class Freefall
             host = owner;
             launchDictation = LaunchWindowsDictation;
             transmit = owner.Chat;
-            Text = "Freefall PT 2.6   •   Voz";
+            Text = "Freefall PT 2.7   •   Voz";
             Font = owner.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -383,6 +383,15 @@ internal sealed partial class Freefall
             return phase == Phase.Sending && Visible && (target != null) == withPhoto;
         }
 
+        public bool ReadEnabled { get { return read; } }
+        public void BeginResponse() { words.Clear(); }
+        public void Partial(string text)
+        {
+            if (phase != Phase.Sending) return;
+            status.Text = "Recebendo resposta…";
+            words.AppendText(text);
+        }
+
         public void Result(string answer, bool ok)
         {
             if (phase != Phase.Sending) return;
@@ -393,6 +402,13 @@ internal sealed partial class Freefall
             status.Text = "Lendo a resposta";
             action.Text = "Silenciar";
             int turn = generation;
+            if (host.narration != null) {
+                host.narration.Finish(delegate(bool success) {
+                    if (success) PlaybackEnded(turn);
+                    else { read = false; Ready("Leitura indisponível • veja o texto"); }
+                });
+                return;
+            }
             try {
                 if (host.speech == null) host.speech = host.CreateSpeech();
                 host.speech.Read(Regex.Replace(answer, @"[`*#]", ""), delegate {
