@@ -80,12 +80,13 @@ internal sealed partial class Freefall : Form
         UpdateVoice();
         settings.Enabled = idle && session == null;
         voiceMode.Enabled = idle && prefs.Valid();
-        send.Enabled = idle && prefs.Valid() && (!(screen.Checked || act.Checked) || consent.Checked) && task.Text.Trim().Length > 0;
+        // Executar stays available: Act says what is missing.
+        send.Enabled = idle && (act.Checked || prefs.Valid() && (!screen.Checked || consent.Checked) && task.Text.Trim().Length > 0);
         stop.Enabled = active != null && !cancelled;
         save.Enabled = idle && turns.Count == 0;
         remove.Enabled = idle && file != null;
         chats.Enabled = idle;
-        act.Enabled = idle && session == null && !prefs.Local && prefs.Valid();
+        act.Enabled = idle && session == null;
         targets.Enabled = idle;
         reset.Enabled = screen.Enabled = task.Enabled = consent.Enabled = idle;
     }
@@ -122,7 +123,8 @@ internal sealed partial class Freefall : Form
     {
         var instructions = new StringBuilder(
             "Responda em português de forma direta e natural. Explique o que importa sem repetir listas, avisos ou ressalvas já dados. Só mencione limitações relevantes para a pergunta. A mensagem atual é de texto, sem uma nova captura. " +
-            "Para perguntas sobre a tela atual que dependam de novas informações visuais, sugira Analisar tela. ");
+            "Para perguntas sobre a tela atual que dependam de novas informações visuais, sugira Analisar tela. " +
+            "Você não age no computador nesta conversa. Se a pessoa pedir para abrir um programa ou executar algo, diga para marcar Executar ações abaixo da conversa. ");
         var messages = new List<Message>();
         int capture = 0;
         foreach (Message prior in history) {
@@ -451,6 +453,7 @@ else:
             // The bundled brain exits when the client closes its stdin pipe.
             if (!active.HasExited) active.Kill();
             cancelled = true;
+            state.Text = "Parando…";
             UpdateButtons();
         } catch (InvalidOperationException) { cancelled = true; }
         catch (System.ComponentModel.Win32Exception) {

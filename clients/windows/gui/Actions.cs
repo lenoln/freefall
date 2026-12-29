@@ -41,6 +41,7 @@ internal sealed partial class Freefall
 
     void SetupActions()
     {
+        tell = Tell;
         Place(act, "Executar ações", 424, 388, 146, 30);
         Place(targets, "", 576, 388, 336, 32);
         targets.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -50,6 +51,7 @@ internal sealed partial class Freefall
         targets.Anchor = act.Anchor | AnchorStyles.Right;
         targets.BringToFront();
         displays.BringToFront();
+        targets.DropDown += delegate { ListTargets(); };
         targets.SelectedIndexChanged += delegate {
             consent.Checked = false;
             consent.Text = ActionConsent(SelectedTarget());
@@ -57,9 +59,7 @@ internal sealed partial class Freefall
         act.CheckedChanged += delegate {
             if (act.Checked) {
                 screen.Checked = false;
-                targets.Items.Clear();
-                targets.Items.AddRange(ActionTargets().ToArray());
-                targets.SelectedIndex = 0;
+                ListTargets();
             }
             consent.Checked = false;
             consent.Visible = act.Checked;
@@ -82,6 +82,24 @@ internal sealed partial class Freefall
             act.Visible = !screen.Checked;
         };
         FormClosed += delegate { ClosePrompt(null); };
+    }
+
+    // Keeps the chosen app while it is still open.
+    void ListTargets()
+    {
+        var chosen = SelectedTarget();
+        targets.Items.Clear();
+        targets.Items.AddRange(ActionTargets().ToArray());
+        targets.SelectedIndex = 0;
+        if (chosen == null || chosen.name == null) return;
+        foreach (ActionTarget item in targets.Items)
+            if (item.name == chosen.name) { targets.SelectedItem = item; break; }
+    }
+
+    static bool OpensSomething(string question)
+    {
+        return System.Text.RegularExpressions.Regex.IsMatch(question, @"^(abra|abre|abrir|inicie|iniciar|open)\s",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     static string ActionConsent(ActionTarget target)
@@ -130,12 +148,57 @@ internal sealed partial class Freefall
             " --text " + Quote(question);
     }
 
+    // Shows a message; with a question, true only for "Sim".
+    Func<string, bool, bool> tell;
+
+    bool Tell(string text, bool question)
+    {
+        return MessageBox.Show(this, text, "Freefall PT • Executar ações",
+            question ? MessageBoxButtons.YesNo : MessageBoxButtons.OK,
+            question ? MessageBoxIcon.Question : MessageBoxIcon.Information,
+            question ? MessageBoxDefaultButton.Button2 : MessageBoxDefaultButton.Button1) == DialogResult.Yes;
+    }
+
+    // Why the action cannot start, or null.
+    string ActionBlock()
+    {
+        if (!prefs.Valid()) return "Selecione os modelos em IA e configurações antes de executar ações.";
+        if (prefs.Local) return "As ações ainda não usam " + prefs.Server + ". Escolha OpenRouter em IA e configurações para executar ações.";
+        if (SelectedTarget() == null) return "Escolha onde agir na lista ao lado de Executar ações.";
+        if (task.Text.Trim().Length == 0) return "Escreva ou dite a tarefa no campo de texto e clique em Executar.";
+        return null;
+    }
+
+    // The next line of the client, or null at its end. A program the client
+    // started can hold the pipe open: after Parar, wait 3 s for it at most.
+    async Task<string> NextLine(Process p)
+    {
+        var read = p.StandardOutput.ReadLineAsync();
+        Stopwatch stopping = null;
+        while (!read.IsCompleted) {
+            await Task.WhenAny(read, Task.Delay(250));
+            if (!cancelled || read.IsCompleted) continue;
+            if (stopping == null) stopping = Stopwatch.StartNew();
+            else if (stopping.ElapsedMilliseconds >= 3000) return null;
+        }
+        return await read;
+    }
+
     async Task Act()
     {
+        if (!send.Enabled || !act.Checked) return;
+        string blocked = ActionBlock();
+        if (blocked != null) { tell(blocked, false); return; }
         var target = SelectedTarget();
-        if (!send.Enabled || !act.Checked || !consent.Checked || prefs.Local || target == null) return;
-        cancelled = false;
         string question = task.Text.Trim();
+        // Editing the task clears the box, and dictation can still be editing
+        // it after the user checked it: ask here instead of doing nothing.
+        if (target.name != null && OpensSomething(question) && !tell("Você escolheu agir só em " + target.name +
+            ", e assim o Freefall não abre outros aplicativos. Para isso, escolha “Abrir o que for preciso” na lista.\n\nContinuar só em " +
+            target.name + "?", true)) return;
+        if (!consent.Checked && !tell(ActionConsent(target) + "\n\nTarefa: " + question + "\n\nExecutar agora?", true)) return;
+        if (task.Text.Trim() != question || active != null) return;
+        cancelled = false;
         consent.Checked = false;
         if (!File.Exists(client)) {
             Record(question, "Instale o Freefall para Windows x64. Cliente esperado em " + client, false, true);
@@ -165,14 +228,14 @@ internal sealed partial class Freefall
                 var stderr = p.StandardError.ReadToEndAsync();
                 var output = new StringBuilder();
                 string line;
-                while ((line = await p.StandardOutput.ReadLineAsync()) != null) {
+                while ((line = await NextLine(p)) != null) {
                     if (line.StartsWith("ask: ", StringComparison.Ordinal)) {
                         ShowPrompt(ReadQuestion(line.Substring(5)), p, delegate(string why) { refused = why; });
                     } else if (line.StartsWith("ask-closed: ", StringComparison.Ordinal)) {
                         ClosePrompt(line.Substring(12));
                     } else output.AppendLine(line);
                 }
-                string errors = await stderr;
+                string errors = cancelled ? "" : await stderr;
                 await Task.Run(() => p.WaitForExit());
                 if (IsDisposed) return;
                 string log = output.ToString();
@@ -189,9 +252,10 @@ internal sealed partial class Freefall
                 ClosePrompt(null);
                 if (!IsDisposed) {
                     if (target.name == null) WindowState = original;
-                    act.Checked = false;
+                    // Still in actions: the next task must not go out as a chat.
                     // Text read from the screen: marked as such for later questions.
                     Record(question, result, success, true);
+                    RefreshProvider();
                     Activate();
                     UpdateButtons();
                 }

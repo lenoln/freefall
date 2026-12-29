@@ -193,9 +193,10 @@ internal sealed partial class Freefall
     void RefreshProvider()
     {
         state.AutoEllipsis = true;
-        state.Text = screen.Checked ? "Analisar tela • " + prefs.Server : prefs.Server + "  •  " + prefs.TextModel;
+        state.ForeColor = act.Checked ? Color.FromArgb(176, 74, 0) : Teal;
+        state.Text = screen.Checked ? "Analisar tela • " + prefs.Server : "Conversa  •  " + prefs.Server + "  •  " + prefs.TextModel;
         if (prefs.Server == Ollama && readiness != "" && !screen.Checked) state.Text = readiness;
-        if (act.Checked) state.Text = "Executar ações • confirmação ligada";
+        if (act.Checked) state.Text = "MODO AÇÕES  •  age no computador";
         if (!prefs.Valid()) state.Text = "Revise as configurações de IA";
         notice.Text = !prefs.Valid() ? "Selecione os modelos em IA e configurações." :
             prefs.Server + " recebe a pergunta e até 6 trocas anteriores, inclusive descrições da tela." +
@@ -484,7 +485,7 @@ internal sealed partial class Freefall
         {
             app = owner;
             var p = app.prefs;
-            Text = "Freefall PT 2.7   •   Configurações";
+            Text = "Freefall PT 2.7.1   •   Configurações";
             Font = owner.Font;
             ForeColor = Ink;
             ClientSize = new Size(574, 510);

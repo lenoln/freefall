@@ -115,7 +115,10 @@ pub enum Place {
 pub const MORE_PORTS: u16 = 10;
 
 /// Pick the place for `asked` with `probe` (`listener` outside tests).
-pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Result<Place, String> {
+/// `own`: never use a brain someone else runs; ours goes to the next free
+/// port. Only one of them can act at a time (the brain's acting lock).
+pub fn place(asked: SocketAddr, own: bool, probe: &dyn Fn(SocketAddr) -> Listener) -> Result<Place, String> {
+    let mut holder = "another program (not a Freefall brain)";
     match probe(asked) {
         Listener::Nothing => {
             return Ok(Place::Start {
@@ -123,7 +126,8 @@ pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Resul
                 moved: None,
             });
         }
-        Listener::Freefall => return Ok(Place::Use(asked)),
+        Listener::Freefall if !own => return Ok(Place::Use(asked)),
+        Listener::Freefall => holder = "another Freefall",
         Listener::Other => {}
     }
     let last = asked.port().saturating_add(MORE_PORTS);
@@ -131,7 +135,7 @@ pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Resul
         let addr = SocketAddr::new(asked.ip(), port);
         if probe(addr) == Listener::Nothing {
             let moved = format!(
-                "Port {} is used by another program (not a Freefall brain), so Freefall's brain listens on {port} this time.",
+                "Port {} is used by {holder}, so Freefall's brain listens on {port} this time.",
                 asked.port()
             );
             return Ok(Place::Start {
@@ -147,7 +151,7 @@ pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Resul
         format!("ss -ltnp | grep :{p}")
     };
     Err(format!(
-        "Port {p} is used by another program (not a Freefall brain), and so are ports {} to {last}. \
+        "Port {p} is used by {holder}, and so are ports {} to {last}. \
          Close the program using port {p} (see which one with: {which}), then start Freefall again.",
         p.saturating_add(1)
     ))
@@ -306,21 +310,35 @@ mod tests {
             }
         };
         assert_eq!(
-            place(addr(8765), &free),
+            place(addr(8765), false, &free),
             Ok(Place::Start {
                 addr: addr(8765),
                 moved: None
             })
         );
         let freefall = |_: SocketAddr| Listener::Freefall;
-        assert_eq!(place(addr(8765), &freefall), Ok(Place::Use(addr(8765))));
+        assert_eq!(place(addr(8765), false, &freefall), Ok(Place::Use(addr(8765))));
+        // Asked for its own brain: beside that Freefall, not refused by it.
+        let one = |a: SocketAddr| match a.port() {
+            8765 => Listener::Freefall,
+            _ => Listener::Nothing,
+        };
+        assert_eq!(
+            place(addr(8765), true, &one),
+            Ok(Place::Start {
+                addr: addr(8766),
+                moved: Some(
+                    "Port 8765 is used by another Freefall, so Freefall's brain listens on 8766 this time.".into()
+                )
+            })
+        );
         // 8765 is another program, 8766 a Freefall brain we cannot prove: skip both.
         let busy = |a: SocketAddr| match a.port() {
             8765 => Listener::Other,
             8766 => Listener::Freefall,
             _ => Listener::Nothing,
         };
-        match place(addr(8765), &busy).unwrap() {
+        match place(addr(8765), false, &busy).unwrap() {
             Place::Start {
                 addr: a,
                 moved: Some(note),
@@ -334,7 +352,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let full = |_: SocketAddr| Listener::Other;
-        let err = place(addr(8765), &full).unwrap_err();
+        let err = place(addr(8765), false, &full).unwrap_err();
         assert!(err.contains("8766 to 8775"), "{err}");
         assert_eq!(url(addr(8767)), "ws://127.0.0.1:8767/v1/session");
     }

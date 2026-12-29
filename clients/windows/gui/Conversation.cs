@@ -32,7 +32,7 @@ internal sealed partial class Freefall
 
     void LayoutChat()
     {
-        Text = "Freefall PT 2.7";
+        Text = "Freefall PT 2.7.1";
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10);
         AutoScaleDimensions = new SizeF(96, 96);
@@ -45,9 +45,9 @@ internal sealed partial class Freefall
         Place(side, "", 0, 0, 228, 626);
         side.Anchor |= AnchorStyles.Bottom;
         var logo = new Label { Font = new Font("Segoe UI", 18, FontStyle.Bold) };
-        Place(logo, "Freefall", 20, 16, 142, 42);
+        Place(logo, "Freefall", 20, 16, 126, 42);
         var version = new Label { ForeColor = Mist };
-        Place(version, "PT 2.7", 151, 27, 72, 26);
+        Place(version, "PT 2.7.1", 151, 27, 72, 26);
         Place(reset, "+   Nova conversa", 16, 74, 196, 42);
         var section = new Label { ForeColor = Mist, Font = tag };
         Place(section, "CONVERSAS SALVAS", 20, 222, 198, 26);
@@ -78,7 +78,7 @@ internal sealed partial class Freefall
         remove.Anchor = storage.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
         state.Font = bold;
         state.ForeColor = Teal;
-        Place(state, "Só texto  •  OpenRouter", 254, 20, 306, 32);
+        Place(state, "Conversa  •  OpenRouter", 254, 20, 306, 32);
         Place(save, "Salvar neste computador", 696, 16, 222, 32);
         save.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         reply.ReadOnly = true;
@@ -111,6 +111,14 @@ internal sealed partial class Freefall
                 b == stop ? Color.FromArgb(222, 231, 235) : Teal;
             b.ForeColor = b == stop ? Ink : Color.White;
             b.Font = tag;
+        }
+        // A flat button keeps its colors when disabled and looks clickable.
+        foreach (var b in new Button[] {send, stop}) {
+            var button = b;
+            var normal = b.BackColor;
+            EventHandler paint = delegate { button.BackColor = button.Enabled ? normal : Color.FromArgb(226, 231, 235); };
+            button.EnabledChanged += paint;
+            paint(null, null);
         }
         foreach (Control c in new Control[] { task, consent, notice })
             c.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;

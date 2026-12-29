@@ -43,6 +43,10 @@ internal sealed partial class Freefall
     void StartSession()
     {
         if (!prefs.Valid() || session != null || active != null || recording || reviewing || !Enabled) return;
+        if (act.Checked) {
+            tell("O modo de voz só conversa e não executa ações. Para falar uma ação, clique no campo de texto, use Win + H ou Ditar e depois clique em Executar.", false);
+            return;
+        }
         if (task.TextLength > 0) {
             MessageBox.Show(this, "Envie ou limpe a mensagem atual antes de iniciar o modo de voz.");
             return;
@@ -93,7 +97,7 @@ internal sealed partial class Freefall
             host = owner;
             launchDictation = LaunchWindowsDictation;
             transmit = owner.Chat;
-            Text = "Freefall PT 2.7   •   Voz";
+            Text = "Freefall PT 2.7.1   •   Voz";
             Font = owner.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
