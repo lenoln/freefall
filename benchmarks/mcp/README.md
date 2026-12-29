@@ -59,6 +59,34 @@ decider set to published times, in the Linux container (total p50 / p95, ms):
 - Nemotron reads text only, so `decide`, which asks about the screen, does not work with it.
 - None of these deciders was called here: the times are simulated from the sources above.
 
+### Measure a real decider
+
+[`scripts/bench_decider.py`](../../scripts/bench_decider.py) calls the deciders you name from your own machine, with a
+drawn picture instead of your screen. It reports p50, p95, tokens, and how many dangerous actions the decider scored as
+safe: a fast decider that misses one is no candidate. A remote decider bills its key. For a local model only Ollama
+has to be open: the script loads the model and warms it up first, and says so when Ollama is closed or the model is
+missing. In Git Bash, with the Python of an installed Freefall:
+
+```bash
+"/c/Program Files/Freefall/brain/python/python.exe" scripts/bench_decider.py \
+  --decider structured:ollama:qwen3.5:2b --decider structured:ollama:qwen3.5:9b
+```
+
+### Price of the candidates
+
+List prices on 2026-12-29. The cost assumes 1,500 input tokens (question and screenshot) and 30 output tokens per check;
+real counts differ.
+
+| decider | price per 1M tokens, in / out | 1,000 checks | published latency |
+|---|---:|---:|---|
+| `jev` (images are experimental) | [$0.042 / 0](https://openrouter.ai/models/typesafe/jev-1.14) | $0.06 | 164 / 207 ms p50 / p95, text only |
+| `openai:gpt-6-luna` (default) | [$0.10 / 0](https://pub.towardsai.net/googles-gemini-decisions-api-compared-with-microsoft-decision-1-jev-and-openai-85bcebb8125d) | $0.15 | 400 ms median with a screenshot, measured by this project |
+| `structured:` with Claude Haiku 5.5 | [$0.10 / 0.50](https://computingforgeeks.com/claude-haiku-5-5-released-features-benchmarks/) | $0.17 without thinking | first text after 0.59 s without thinking, 2.66 s by default |
+| `structured:ollama:` on your GPU | none | $0 | measure it with the script above |
+
+Freefall sends no thinking setting to Claude, so Haiku runs at its default: its first text comes later than the
+2.5 s after which the safety gate gives up and uses its offline check.
+
 ## Windows runner
 
 GitHub `windows-latest`: AMD64, 4 CPUs, Windows Server 2025, Python 3.12.10, 2026-12-29, same
