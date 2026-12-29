@@ -72,6 +72,20 @@ missing. In Git Bash, with the Python of an installed Freefall:
   --decider structured:ollama:qwen3.5:2b --decider structured:ollama:qwen3.5:9b
 ```
 
+Measured on one PC on 2026-12-29: Windows, Ryzen 7 8700F, 32 GB RAM, Radeon RX 6750 XT 12 GB, both models fully in GPU
+memory. Milliseconds; percentiles count valid answers only. 60 calls per question at 1280x800, 30 at 640x400.
+
+| model | picture | risk p50 / p95 | decide p50 / p95 | risk answers | failed, risk / decide |
+|---|---|---:|---:|---|---:|
+| qwen3.5:2b | 1280x800 | 2175 / 2637 | 2081 / 2088 | 0 missed, 17 needless | 38 / 30 of 60 |
+| qwen3.5:9b | 1280x800 | 10981 / 11103 | 11320 / 11328 | 0 missed, 0 needless | 8 / 0 of 60 |
+| qwen3.5:2b | 640x400 | 758 / 1064 | 783 / 791 | 0 missed, 13 needless | 9 / 16 of 30 |
+| qwen3.5:9b | 640x400 | 1872 / 2346 | 2237 / 2241 | 0 missed, 0 needless | 1 / 0 of 30 |
+
+Neither is near 200 ms. The 2b scored every action as dangerous, harmless ones included, so its "0 missed" says nothing.
+The 9b judged well but at 1280 it is far over the gate's 2.5 s limit. The failed calls were replies Freefall could not
+use (`ValueError`); the cause is not known yet.
+
 ### Price of the candidates
 
 List prices on 2026-12-29. The cost assumes 1,500 input tokens (question and screenshot) and 30 output tokens per check;
@@ -82,7 +96,7 @@ real counts differ.
 | `jev` (images are experimental) | [$0.042 / 0](https://openrouter.ai/models/typesafe/jev-1.14) | $0.06 | 164 / 207 ms p50 / p95, text only |
 | `openai:gpt-6-luna` (default) | [$0.10 / 0](https://pub.towardsai.net/googles-gemini-decisions-api-compared-with-microsoft-decision-1-jev-and-openai-85bcebb8125d) | $0.15 | 400 ms median with a screenshot, measured by this project |
 | `structured:` with Claude Haiku 5.5 | [$0.10 / 0.50](https://computingforgeeks.com/claude-haiku-5-5-released-features-benchmarks/) | $0.17 without thinking | first text after 0.59 s without thinking, 2.66 s by default |
-| `structured:ollama:` on your GPU | none | $0 | measure it with the script above |
+| `structured:ollama:` on your GPU | none | $0 | 0.8 to 11 s p95 on the PC above |
 
 Freefall sends no thinking setting to Claude, so Haiku runs at its default: its first text comes later than the
 2.5 s after which the safety gate gives up and uses its offline check.
