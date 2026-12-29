@@ -1,5 +1,6 @@
 """Exercise the embedded Windows chat client without opening network connections."""
 
+import contextlib
 import io
 import json
 import sys
@@ -30,6 +31,10 @@ def test_photo_provider(monkeypatch, server, info, error):
     root = "https://openrouter.ai/api" if cloud else "http://127.0.0.1:1234"
     calls = []
 
+    def stream(self, method, url, *, json, headers):
+        assert method == "POST" and json["stream"] is True
+        return contextlib.nullcontext(post(self, url, json=json, headers=headers))
+
     def post(self, url, *, json, headers=None):
         calls.append(url)
         if url == root + "/api/show":
@@ -41,7 +46,11 @@ def test_photo_provider(monkeypatch, server, info, error):
             assert json["messages"][-1]["images"] == ["AAAA"]
             assert json["options"]["num_ctx"] == 8192 and json["keep_alive"] == "7m"
             assert json.get("think") is (False if "thinking" in info["capabilities"] else None)
-            return httpx.Response(200, json={"message": {"content": "ok"}, "eval_count": 2})
+            return httpx.Response(200, content=(
+                b'{"message":{"thinking":"private"}}\n'
+                b'{"message":{"content":"o"}}\n'
+                b'{"message":{"content":"k"},"eval_count":2,"done":true}\n'
+            ))
         assert url == root + "/v1/chat/completions"
         assert set(json) == {"model", "messages"}
         assert headers.get("Authorization") == ("Bearer test-key" if cloud else None)
@@ -53,6 +62,7 @@ def test_photo_provider(monkeypatch, server, info, error):
     with monkeypatch.context() as m:
         m.setenv("OPENROUTER_API_KEY", "test-key")
         m.setattr(httpx.Client, "post", post)
+        m.setattr(httpx.Client, "stream", stream)
         m.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(data).encode())))
         m.setattr(sys, "stdout", SimpleNamespace(buffer=output))
         if error:
@@ -62,7 +72,9 @@ def test_photo_provider(monkeypatch, server, info, error):
             assert calls == ([root + "/api/show"] if server == "Ollama" else [])
         elif server == "Ollama":
             exec(SCRIPT, {})
-            answer = json.loads(output.getvalue())
+            chunks = output.getvalue().splitlines()
+            assert chunks[:-1] == [b"+bw==", b"+aw=="]
+            answer = json.loads(chunks[-1])
             assert answer["usage"]["total_tokens"] == 2
             assert answer["choices"][0]["message"]["content"] == "ok"
         else:
