@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -163,7 +163,7 @@ fn frame_host(pid: u32, class: &str) -> bool {
     class == winlist::FRAME_HOST_CLASS && image_path(pid).is_some_and(|p| winlist::is_frame_host_image(&p))
 }
 
-fn raw_window(h: HWND) -> RawWindow {
+pub fn raw_window(h: HWND) -> RawWindow {
     // SAFETY: read-only queries on a window handle; a stale handle fails harmlessly.
     unsafe {
         let mut cloaked = 0u32;
@@ -193,6 +193,7 @@ fn raw_window(h: HWND) -> RawWindow {
             cloaked,
             iconic: IsIconic(h).as_bool(),
             tool: ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0,
+            see_through: ex & WS_EX_TRANSPARENT.0 != 0,
             bounds: [r.left, r.top, r.right, r.bottom],
         }
     }

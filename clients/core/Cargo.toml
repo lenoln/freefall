@@ -12,4 +12,6 @@ serde.workspace = true
 serde_json.workspace = true
 tungstenite.workspace = true
 freefall-protocol.workspace = true
+# Draw lines are read by the brain's own parser (src/draw).
+freefall-lines.workspace = true
 getrandom.workspace = true

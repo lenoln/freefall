@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::draw::{Font, Measure, Overlay, Pt, Rect, SharedStore, Under};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -174,6 +175,51 @@ impl ProcessProbe for FakeProbe {
     }
 }
 
+/// Every character half as wide as it is high.
+pub struct FakeMeasure;
+
+impl Measure for FakeMeasure {
+    fn text(&self, text: &str, font: Font, max_width: f64) -> [f64; 2] {
+        let mut size: [f64; 2] = [0.0; 2];
+        for line in text.split('\n') {
+            let w = line.chars().count() as f64 * font.size / 2.0;
+            size[0] = size[0].max(w.min(max_width));
+            size[1] += (w / max_width).ceil().max(1.0) * font.size * 1.25;
+        }
+        size
+    }
+}
+
+/// A drawing layer nobody sees: the store, one 1280x800 display and what the
+/// test says is under a drawing.
+#[derive(Default, Clone)]
+pub struct FakeOverlay {
+    pub store: SharedStore,
+    pub under: Rc<RefCell<Option<Under>>>,
+    /// The app each look was limited to.
+    pub looks: Rc<RefCell<Vec<Option<TargetBinding>>>>,
+}
+
+impl Overlay for FakeOverlay {
+    fn store(&self) -> SharedStore {
+        self.store.clone()
+    }
+    fn displays(&self) -> Vec<(Rect, f64)> {
+        vec![([0.0, 0.0, 1280.0, 800.0], 1.0)]
+    }
+    fn pointer(&self) -> Pt {
+        [640.0, 400.0]
+    }
+    fn measure(&self) -> &dyn Measure {
+        &FakeMeasure
+    }
+    fn under(&mut self, _area: Rect, _at: Pt, target: Option<TargetBinding>) -> Result<Under, String> {
+        self.looks.borrow_mut().push(target);
+        self.under.borrow().clone().ok_or("no answer (fake)".into())
+    }
+    fn wake(&self) {}
+}
+
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
@@ -220,6 +266,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            overlay: None,
         },
         handles,
     )

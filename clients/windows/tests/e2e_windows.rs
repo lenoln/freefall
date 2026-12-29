@@ -426,3 +426,103 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+/// The colour of one screen pixel, as the user sees it.
+fn screen_pixel(x: i32, y: i32) -> [i32; 3] {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    // SAFETY: the screen DC is released before returning.
+    let c = unsafe {
+        let dc = GetDC(None);
+        let c = GetPixel(dc, x, y).0;
+        ReleaseDC(None, dc);
+        c
+    };
+    [(c & 0xFF) as i32, (c >> 8 & 0xFF) as i32, (c >> 16 & 0xFF) as i32]
+}
+
+fn wait_for(what: &str, mut is: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !is() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// A green box around the fixture: painted, see-through, and gone when cleared.
+#[test]
+fn a_drawing_shows_on_the_screen_takes_no_clicks_inside_and_goes_when_cleared() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::draw::{Item, Overlay, Placement, Shape, Spec};
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WindowFromPoint};
+    win::init().unwrap();
+    let _fx = fixture();
+    let o = win::overlay::WinOverlay::new().unwrap();
+    let display = o.displays()[0];
+    let spec = Spec {
+        color: Some("#00FF00".into()),
+        keep: true,
+        ..Spec::new(Shape::Box)
+    };
+    // The box's left edge crosses the fixture's empty lower half.
+    let place = Placement {
+        rect: [140.0, 280.0, 200.0, 25.0],
+        points: vec![[140.0, 280.0], [340.0, 305.0]],
+        anchor: [240.0, 292.0],
+    };
+    let (edge, inside) = ((240, 280), POINT { x: 240, y: 292 });
+    // SAFETY: reads which window is where.
+    let (front, under) = unsafe { (GetForegroundWindow(), WindowFromPoint(inside)) };
+    let before = screen_pixel(edge.0, edge.1);
+    let item = Item::new(spec, place, display, o.measure());
+    {
+        let store = o.store();
+        let mut store = store.lock().unwrap();
+        let t = store.now();
+        store.add(item, t).unwrap();
+    }
+    o.wake();
+    let green = |[r, g, b]: [i32; 3]| g > 200 && r < 90 && b < 90;
+    wait_for("the box on the screen", || green(screen_pixel(edge.0, edge.1)));
+    // SAFETY: as above.
+    let (front_now, under_now) = unsafe { (GetForegroundWindow(), WindowFromPoint(inside)) };
+    assert_eq!(front_now, front, "the focus stays where it was");
+    assert_eq!(under_now, under, "the inside of a box is still the app's");
+    o.store().lock().unwrap().clear(true);
+    o.wake();
+    wait_for("the screen as before", || screen_pixel(edge.0, edge.1) == before);
+}
+
+/// The password field's frame is found before drawing, and only in the app
+/// Private mode is bound to.
+#[test]
+fn the_overlay_finds_the_password_field_under_a_drawing() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::draw::Overlay;
+    win::init().unwrap();
+    let fx = fixture();
+    let target = win::find_target("freefall-fixture").unwrap();
+    assert_eq!(target.pid, fx.pid);
+    let mut o = win::overlay::WinOverlay::new().unwrap();
+    // The fixture sits at 120,120; its password field at 100,52 in it.
+    let (area, at) = ([200.0, 160.0, 300.0, 60.0], [350.0, 190.0]);
+    let found = o.under(area, at, Some(target)).unwrap();
+    assert_eq!(found.window.map(|(_, corner)| corner), Some([120.0, 120.0]));
+    assert_eq!(found.secure.len(), 1, "{:?}", found.secure);
+    let [x, y, w, h] = found.secure[0];
+    assert!(
+        (x - 221.0).abs() < 4.0 && (y - 173.0).abs() < 4.0 && w > 280.0 && h > 20.0,
+        "{:?}",
+        found.secure
+    );
+    let other = TargetBinding {
+        start_time: target.start_time + 1,
+        ..target
+    };
+    let none = o.under(area, at, Some(other)).unwrap();
+    assert!(none.window.is_none() && none.secure.is_empty());
+}

@@ -13,6 +13,8 @@
 //!   element lines and posted window messages for raw lines in background
 //!   mode, never moving the pointer ([`background`]); SendInput tagged with
 //!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
+//! - drawing: one see-through window per drawing, painted with Direct2D; never
+//!   over a password field (`freefall_client_core::draw`, `win::overlay`).
 //! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
 //!   everything, user input takes over ([`hooks`], `win::monitor`).
 //!

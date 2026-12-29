@@ -144,6 +144,12 @@ fn client_payloads_fit_the_spec() {
             released: vec![],
         },
     );
+    let event = DrawEvent {
+        kind: DrawKind::Cleared,
+        ids: Some(vec!["a".into()]),
+        by: Some(DrawBy::User),
+    };
+    keys_fit(&s, "DrawEvent", &event);
     keys_fit(
         &s,
         "ConfirmReply",

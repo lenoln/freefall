@@ -7,6 +7,7 @@ WebSocket like the macOS app does.
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]
+                 [--no-draw]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
@@ -26,6 +27,14 @@ matches, the error lists the visible windows it considered (title, executable
 file name, and why each did not count); titles can name your files, so edit
 them before sharing that list.
 Esc twice stops everything.
+
+The model can draw on the screen (`x-draw` in `protocol/freefall-protocol.v1.json`: boxes, arrows, numbered
+steps, notes, the written answer), as in the macOS app. Drawing posts no
+input, so it works in every mode. One Esc clears the drawings, a click on one
+dismisses it, and a right click opens a menu to erase them or turn drawing off for the
+run. When the task ends the client stays up to 60 seconds (7 when its output
+goes to another program, such as Freefall PT) until the drawings are gone.
+`--no-draw` turns it all off.
 
 Command results and replies go to stdout. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`
@@ -54,6 +63,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Secure fields | `IsPassword` cached; the value is never in the cache request and is read afterwards for plain fields only, never for a password field or under one; a password field is never acted on by element | `uia.rs` (`reads_value`, `plan_act`) |
 | Act, background | `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus`; raw lines as messages posted to the target's own windows (`WindowFromPoint` checked against the target; keys go to the target thread's focus window, or, when Windows reports none because the app is in the background, its caret window, active window, then topmost window). The pointer never moves. Shortcuts with modifiers need drive mode. | `uia.rs` (`plan_act`), `background.rs`, `winlist.rs` (`first_window`) |
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
+| Drawing | one layered, topmost, no-activate window per drawing (`UpdateLayeredWindow`), painted with Direct2D and DirectWrite on its own thread; clicks pass through it except on the ink, label or card, and always in Drive mode. Before anything is drawn, `FindAllBuildCache` for `IsPassword` reads only the frames of password fields in the windows under it (in Private mode only the bound app's); a field there, or a window that cannot be read, refuses the drawing (`draw_secure_field`). Drawings follow their window (`DWMWA_EXTENDED_FRAME_BOUNDS`, 8 times a second) and their element | core `draw/` (placing, pictures, clicks, limits), `winlist.rs` (`under`) |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
 
@@ -101,7 +111,9 @@ fixture in Private mode, types into the field and presses the button through
 UI Automation, and checks that the fixture saw the press, the secret never
 appeared in any tree, every read and frame was the fixture's, a full-screen
 frame is a JPEG of the primary display, and the hooks turn the user's Esc
-twice into a stop while ignoring the agent's own tagged Esc.
+twice into a stop while ignoring the agent's own tagged Esc. It also draws a
+box on the screen (visible, no focus taken, clicks inside it go to the app,
+gone when cleared) and finds the fixture's password field under a drawing.
 
 ## Windows CI coverage
 

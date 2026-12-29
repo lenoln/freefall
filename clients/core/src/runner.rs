@@ -10,6 +10,7 @@
 //! captured or touched. Without `--fake` the OS backends are used once they
 //! exist. A headless client denies every confirmation.
 
+use std::io::IsTerminal;
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
@@ -33,6 +34,8 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// Never draw on the screen (clients with an overlay).
+    pub no_draw: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +47,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        no_draw: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -56,6 +60,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--no-draw" => a.no_draw = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -82,7 +87,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--no-draw]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -201,13 +206,16 @@ pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks
 pub fn run_with_output(
     client_name: &str,
     a: &Args,
-    backends: Backends,
+    mut backends: Backends,
     mut hooks: RunHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
+    }
+    if a.no_draw {
+        backends.overlay = None;
     }
     let mut cfg = ClientConfig::new(client_name);
     // A brain this launch started proves its token before anything is sent
@@ -300,7 +308,40 @@ pub fn run_with_output(
     for line in log_lines("log", c.log.drain(..)) {
         output(line);
     }
+    if outcome.is_ok() {
+        let stay = if std::io::stdout().is_terminal() {
+            DRAWINGS_STAY
+        } else {
+            DRAWINGS_STAY_PIPED
+        };
+        show_drawings(&mut c, stay, &mut output);
+    }
     outcome
+}
+
+/// How long drawings may stay once the task is done: they go with the client,
+/// and a kept one or an answer has no end of its own.
+const DRAWINGS_STAY: Duration = Duration::from_secs(60);
+/// A program reading the output (Freefall PT) shows the reply when this
+/// process ends, so there drawings get their normal life and no more.
+const DRAWINGS_STAY_PIPED: Duration = Duration::from_secs(7);
+
+/// Leave the drawings up until they fade or the user closes them. No frame is
+/// sent meanwhile, and a brain that goes away changes nothing.
+fn show_drawings<T: Transport>(c: &mut Client<T>, stay: Duration, output: &mut impl FnMut(String)) {
+    if c.drawings() == 0 || c.stopped() {
+        return;
+    }
+    output(format!(
+        "drawings stay up to {} s; press Esc to clear them",
+        stay.as_secs()
+    ));
+    let end = Instant::now() + stay;
+    while c.drawings() > 0 && !c.stopped() && Instant::now() < end {
+        if c.poll_user().is_err() || c.pump(Duration::from_millis(50)).is_err() {
+            return;
+        }
+    }
 }
 
 /// Session log lines for the terminal, each with `prefix`. A run whose
@@ -393,6 +434,43 @@ mod tests {
             ]
         );
         assert!(log_lines("capture", Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn drawings_outlive_the_task_until_esc_or_the_limit() {
+        use crate::fakes::FakeOverlay;
+        use crate::safety::{UserEvent, UserEventKind};
+        use crate::transport::mem_pair;
+
+        let run = |esc: bool, stay: u64| {
+            let (transport, _brain) = mem_pair();
+            let overlay = FakeOverlay::default();
+            let store = overlay.store.clone();
+            let mut b = fakes::backends(None).0;
+            b.overlay = Some(Box::new(overlay));
+            let mut c = Client::new(ClientConfig::new("test"), transport, b);
+            let place = crate::draw::Placement::default();
+            let spec = crate::draw::Spec {
+                keep: true,
+                ..crate::draw::Spec::new(crate::draw::Shape::Box)
+            };
+            let item = crate::draw::Item::new(spec, place, ([0.0, 0.0, 9.0, 9.0], 1.0), &fakes::FakeMeasure);
+            store.lock().unwrap().add(item, 0.0).unwrap();
+            if esc {
+                c.set_user_monitor(Box::new(|| {
+                    vec![UserEvent {
+                        kind: UserEventKind::KeyDown { escape: true },
+                        tag: 0,
+                        t: 0.0,
+                    }]
+                }));
+            }
+            let mut said = Vec::new();
+            show_drawings(&mut c, Duration::from_millis(stay), &mut |l| said.push(l));
+            (c.drawings(), said.len())
+        };
+        assert_eq!(run(true, 60_000), (0, 1));
+        assert_eq!(run(false, 80), (1, 1));
     }
 
     #[test]

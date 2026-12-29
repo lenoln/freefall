@@ -4,7 +4,8 @@
 use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{AxAction, Input};
-use freefall_client_core::fakes::{self, FakeHandles};
+use freefall_client_core::draw::Under;
+use freefall_client_core::fakes::{self, FakeHandles, FakeOverlay};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
@@ -1041,4 +1042,171 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+/// A session with a drawing layer nobody sees. `under`: what the overlay
+/// finds below every drawing.
+fn drawing(mode: Mode, private: bool, under: Option<Under>) -> (Client<MemTransport>, Brain, FakeHandles, FakeOverlay) {
+    let (client_end, brain_end) = mem_pair();
+    let (mut backends, handles) = fakes::backends(private.then_some(APP));
+    let overlay = FakeOverlay::default();
+    *overlay.under.borrow_mut() = under;
+    backends.overlay = Some(Box::new(overlay.clone()));
+    let mut cfg = ClientConfig::new("freefall-windows/0.3");
+    cfg.mode = mode;
+    if private {
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+    }
+    let mut c = Client::new(cfg, client_end, backends);
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+    c.start(T).unwrap();
+    let create = brain.expect("session.create");
+    let caps = create["capabilities"].as_array().unwrap();
+    assert!(caps.contains(&json!("draw")));
+    assert_eq!(caps.contains(&json!("draw.visible")), !private, "{caps:?}");
+    (c, brain, handles, overlay)
+}
+
+#[test]
+fn draw_lines_show_on_the_overlay_in_every_mode_and_post_nothing() {
+    for mode in [Mode::DryRun, Mode::Guide] {
+        let (mut c, mut brain, h, o) = drawing(mode, false, Some(Under::default()));
+        c.capture_once().unwrap();
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+        let line = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1});
+        let r = command(
+            &mut brain,
+            &mut c,
+            json!([
+                line("c1", r#"box 100 100 50 40 "Save" @save"#),
+                line("c2", "point 300 300 \"here\""),
+                line("c3", r##"answer "# Done" "##),
+                line("c4", "box 1270 100 50 40"),
+                line("c5", "say \"hi\""),
+                json!({"cmd_id": "c6", "line": "box 1 1 5 5", "frame_seq": 9}),
+                line("c7", "erase @save"),
+            ]),
+        );
+        for i in [0, 1, 2, 6] {
+            assert_eq!(r[i]["observed"]["via"], json!("overlay"), "{}", r[i]);
+        }
+        assert!(r[3]["error"].as_str().unwrap().starts_with("bad_command: box"));
+        assert_eq!(r[4]["observed"]["via"], json!("noop"));
+        assert_eq!(r[5]["error"], json!("no_frame_mapping"));
+        assert_eq!(c.drawings(), 2);
+        assert_eq!(o.looks.borrow().as_slice(), [None; 3]);
+        assert!(h.posted.borrow().is_empty() && h.ax_reads.borrow().is_empty());
+        let r = command(&mut brain, &mut c, json!([line("c8", "clear")]));
+        assert_eq!(r[0]["observed"]["via"], json!("overlay"));
+        assert_eq!(c.drawings(), 0);
+        c.pump(Duration::ZERO).unwrap();
+        assert!(brain.idle(), "the model's own clear is not reported back");
+    }
+}
+
+#[test]
+fn nothing_is_drawn_over_a_password_field_or_when_nobody_can_tell() {
+    let field = Under {
+        window: None,
+        secure: vec![[120.0, 120.0, 200.0, 24.0]],
+    };
+    let (mut c, mut brain, _h, o) = drawing(Mode::Guide, false, Some(field));
+    c.capture_once().unwrap();
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let lines = json!([
+        {"cmd_id": "c1", "line": "box 100 100 50 40", "frame_seq": 1},
+        {"cmd_id": "c2", "line": "label 80 125 \"look right\"", "frame_seq": 1},
+        {"cmd_id": "c3", "line": "box 100 300 50 40", "frame_seq": 1},
+    ]);
+    let r = command(&mut brain, &mut c, lines.clone());
+    for i in [0, 1] {
+        assert!(
+            r[i]["error"].as_str().unwrap().starts_with("draw_secure_field"),
+            "{}",
+            r[i]
+        );
+    }
+    assert_eq!(r[2]["ok"], json!(true));
+    *o.under.borrow_mut() = None;
+    let r = command(&mut brain, &mut c, lines);
+    assert!(r[2]["error"].as_str().unwrap().starts_with("draw_secure_field"));
+}
+
+#[test]
+fn one_esc_clears_the_drawings_and_the_brain_hears_it() {
+    let (mut c, mut brain, _h, _o) = drawing(Mode::Guide, false, Some(Under::default()));
+    c.capture_once().unwrap();
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let lines = json!([{"cmd_id": "c1", "line": "box 10 10 50 40 @a keep", "frame_seq": 1}]);
+    command(&mut brain, &mut c, lines);
+    let agents = UserEvent {
+        tag: freefall_client_core::safety::EVENT_TAG,
+        ..esc(1.0)
+    };
+    c.on_user_event(agents).unwrap();
+    assert_eq!(c.drawings(), 1, "the agent's own Esc clears nothing");
+    assert_eq!(c.on_user_event(esc(5.0)).unwrap(), Decision::Ignore);
+    assert_eq!(c.drawings(), 0);
+    let e = brain.expect("draw.event");
+    assert_eq!(e, json!({"kind": "cleared", "ids": ["a"], "by": "user"}));
+    assert_eq!(c.on_user_event(esc(5.2)).unwrap(), Decision::KillAll);
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+}
+
+#[test]
+fn a_drawing_on_an_element_follows_it_and_goes_with_it() {
+    let (mut c, mut brain, h, o) = drawing(Mode::Background, true, Some(Under::default()));
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+    c.capture_once().unwrap();
+    for e in ["media", "media.frame.meta", "ax.elements"] {
+        brain.expect(e);
+    }
+    let lines = json!([{"cmd_id": "c1", "line": "box #1 @s keep", "frame_seq": 1, "element": {"table": "t1", "n": 1}}]);
+    let r = command(&mut brain, &mut c, lines);
+    assert_eq!(r[0]["observed"]["via"], json!("overlay"), "{}", r[0]);
+    assert_eq!(
+        o.looks.borrow().as_slice(),
+        [Some(APP)],
+        "Private mode looks at the target only"
+    );
+    assert!(h.acted.borrow().is_empty());
+    let rect = |o: &FakeOverlay| o.store.lock().unwrap().items()[0].place.rect;
+    // Frame pixels of the 816x516 region at 92,92 in a 1280x800 frame.
+    assert_eq!(rect(&o)[0], 92.0 + 600.0 * 816.0 / 1280.0 - 4.0);
+    h.tree.borrow_mut()[0].rect[0] = 200;
+    c.capture_once().unwrap();
+    assert_eq!(rect(&o)[0], 92.0 + 200.0 * 816.0 / 1280.0 - 4.0);
+    h.tree.borrow_mut().clear();
+    c.capture_once().unwrap();
+    assert_eq!(c.drawings(), 0);
+    c.pump(Duration::ZERO).unwrap();
+    let e = loop {
+        let (kind, data) = brain.next();
+        if kind == "draw.event" {
+            break data;
+        }
+    };
+    assert_eq!(e, json!({"kind": "dismissed", "ids": ["s"], "by": "client"}));
+}
+
+#[test]
+fn without_an_overlay_the_client_does_not_say_it_draws() {
+    let (client_end, brain_end) = mem_pair();
+    let mut c = Client::new(
+        ClientConfig::new("freefall-linux/0.3"),
+        client_end,
+        fakes::backends(None).0,
+    );
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+    c.start(T).unwrap();
+    assert_eq!(brain.expect("session.create")["capabilities"], json!(["ax.query"]));
 }
