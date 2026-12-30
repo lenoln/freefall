@@ -43,6 +43,8 @@ pub struct RawWindow {
     /// WS_EX_TOOLWINDOW without WS_EX_APPWINDOW (tooltips, floating palettes
     /// still count: they are the app's pixels; only invisible ones are dropped).
     pub tool: bool,
+    /// WS_EX_TRANSPARENT: clicks and the eye go through it (screen overlays).
+    pub see_through: bool,
     /// DWMWA_EXTENDED_FRAME_BOUNDS: `[left, top, right, bottom]` in physical
     /// pixels, without the invisible resize borders.
     pub bounds: [i32; 4],
@@ -170,6 +172,42 @@ pub fn paint_order(windows: &[(isize, WindowInfo)], binding: TargetBinding) -> V
         .filter(|(_, w)| w.owner == binding && w.on_screen)
         .map(|(h, w)| (*h, w.rect))
         .collect()
+}
+
+/// What lies under a drawing that covers `area` with its centre at `at`: the
+/// window it sits on (topmost at `at`) and every window whose password fields
+/// could be there, topmost first. The list ends at a window that hides all
+/// others in the area. Our own windows (`own`) never count; with a `target`
+/// only that app's do, so no other app is read in Private mode.
+pub fn under(
+    raws: &[RawWindow],
+    area: [f64; 4],
+    at: [f64; 2],
+    own: u32,
+    target: Option<TargetBinding>,
+    start_time: &dyn Fn(u32) -> Option<u64>,
+) -> (Option<isize>, Vec<isize>) {
+    let inside = |r: [f64; 4], x: f64, y: f64| x >= r[0] && y >= r[1] && x <= r[0] + r[2] && y <= r[1] + r[3];
+    let (mut window, mut read) = (None, Vec::new());
+    for w in raws.iter().filter(|w| w.on_screen() && w.pid != own) {
+        let pid = owner(w).0;
+        if target.is_some_and(|t| pid != t.pid || start_time(pid) != Some(t.start_time)) {
+            continue;
+        }
+        let r = w.rect();
+        if window.is_none() && !w.see_through && inside(r, at[0], at[1]) {
+            window = Some(w.hwnd);
+        }
+        if r[0] < area[0] + area[2] && area[0] < r[0] + r[2] && r[1] < area[1] + area[3] && area[1] < r[1] + r[3] {
+            read.push(w.hwnd);
+            let hides =
+                !w.see_through && inside(r, area[0], area[1]) && inside(r, area[0] + area[2], area[1] + area[3]);
+            if hides {
+                break;
+            }
+        }
+    }
+    (window, read)
 }
 
 /// The first non-null window of `candidates` (focus, caret, active), else
@@ -408,6 +446,33 @@ mod tests {
         );
         assert!(!list[1].1.on_screen, "cloaked is not on screen");
         assert!(!list[2].1.on_screen, "minimized is not on screen");
+    }
+
+    #[test]
+    fn a_drawing_reads_the_windows_it_covers_down_to_the_one_that_hides_the_rest() {
+        let start = |pid: u32| Some(pid as u64 * 10);
+        let mut glass = raw(1, 70, [0, 0, 1000, 1000]);
+        glass.see_through = true;
+        let raws = [
+            raw(9, 1, [0, 0, 1000, 1000]), // our own overlay
+            glass,
+            raw(2, 20, [0, 0, 120, 120]),
+            raw(3, 30, [0, 0, 800, 800]),
+            raw(4, 40, [0, 0, 1000, 1000]),
+        ];
+        let area = [100.0, 100.0, 200.0, 200.0];
+        let at = [200.0, 200.0];
+        assert_eq!(under(&raws, area, at, 1, None, &start), (Some(3), vec![1, 2, 3]));
+        // Private mode: only the bound app, even behind another window.
+        let bound = |pid, start_time| Some(TargetBinding { pid, start_time });
+        assert_eq!(under(&raws, area, at, 1, bound(40, 400), &start), (Some(4), vec![4]));
+        // The pid was reused by another process.
+        assert_eq!(under(&raws, area, at, 1, bound(40, 7), &start), (None, vec![]));
+        // Nothing there.
+        assert_eq!(
+            under(&raws[2..3], [500.0, 500.0, 9.0, 9.0], [504.0, 504.0], 1, None, &start),
+            (None, vec![])
+        );
     }
 
     #[test]

@@ -15,11 +15,13 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! Drawing lines (box, circle, arrow, step, label, card, pen, marker, erase,
+//! clear, answer; `x-draw` in protocol/freefall-protocol.v1.json and
+//! docs/draw.md) are read in `crate::draw` before they get here, by a client
+//! with an overlay (Windows).
+//! TODO(draw): Linux has no overlay yet. It does not send the `draw`
+//! capability, so the brain sends it only `point` and the v1 ink lines, which
+//! are acknowledged as no input.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {

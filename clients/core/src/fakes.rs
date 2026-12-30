@@ -6,7 +6,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, OpenKind, OpenTarget, Opener};
+use crate::backend::{Accessibility, Audio, AxAction, Backends, Capture, Frame, Input, OpenKind, OpenTarget, Opener};
+use crate::draw::{Font, Measure, Overlay, Pt, Rect, SharedStore, Under};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -174,6 +175,51 @@ impl ProcessProbe for FakeProbe {
     }
 }
 
+/// Every character half as wide as it is high.
+pub struct FakeMeasure;
+
+impl Measure for FakeMeasure {
+    fn text(&self, text: &str, font: Font, max_width: f64) -> [f64; 2] {
+        let mut size: [f64; 2] = [0.0; 2];
+        for line in text.split('\n') {
+            let w = line.chars().count() as f64 * font.size / 2.0;
+            size[0] = size[0].max(w.min(max_width));
+            size[1] += (w / max_width).ceil().max(1.0) * font.size * 1.25;
+        }
+        size
+    }
+}
+
+/// A drawing layer nobody sees: the store, one 1280x800 display and what the
+/// test says is under a drawing.
+#[derive(Default, Clone)]
+pub struct FakeOverlay {
+    pub store: SharedStore,
+    pub under: Rc<RefCell<Option<Under>>>,
+    /// The app each look was limited to.
+    pub looks: Rc<RefCell<Vec<Option<TargetBinding>>>>,
+}
+
+impl Overlay for FakeOverlay {
+    fn store(&self) -> SharedStore {
+        self.store.clone()
+    }
+    fn displays(&self) -> Vec<(Rect, f64)> {
+        vec![([0.0, 0.0, 1280.0, 800.0], 1.0)]
+    }
+    fn pointer(&self) -> Pt {
+        [640.0, 400.0]
+    }
+    fn measure(&self) -> &dyn Measure {
+        &FakeMeasure
+    }
+    fn under(&mut self, _area: Rect, _at: Pt, target: Option<TargetBinding>) -> Result<Under, String> {
+        self.looks.borrow_mut().push(target);
+        self.under.borrow().clone().ok_or("no answer (fake)".into())
+    }
+    fn wake(&self) {}
+}
+
 /// Knows one app and one folder, and records what was opened.
 #[derive(Default)]
 pub struct FakeOpener {
@@ -216,6 +262,49 @@ pub struct FakeHandles {
     pub open_app: Rc<RefCell<Option<TargetBinding>>>,
 }
 
+/// Never opens a device: tests queue what it hears and read what it played.
+#[derive(Clone, Default)]
+pub struct FakeAudio {
+    pub open: Rc<RefCell<bool>>,
+    /// What `listen` and `heard` answer instead, when set.
+    pub fail: Rc<RefCell<Option<String>>>,
+    pub mic: Rc<RefCell<Vec<Vec<u8>>>>,
+    pub played: Rc<RefCell<Vec<Vec<u8>>>>,
+    pub flushed: Rc<RefCell<u32>>,
+}
+
+impl FakeAudio {
+    fn check(&self) -> Result<(), String> {
+        self.fail.borrow().clone().map_or(Ok(()), Err)
+    }
+}
+
+impl Audio for FakeAudio {
+    fn listen(&mut self) -> Result<(), String> {
+        self.check()?;
+        *self.open.borrow_mut() = true;
+        Ok(())
+    }
+    fn heard(&mut self) -> Result<Vec<Vec<u8>>, String> {
+        self.check()?;
+        Ok(if *self.open.borrow() {
+            self.mic.take()
+        } else {
+            Vec::new()
+        })
+    }
+    fn play(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.played.borrow_mut().push(pcm.to_vec());
+        Ok(())
+    }
+    fn flush(&mut self) {
+        *self.flushed.borrow_mut() += 1;
+    }
+    fn close(&mut self) {
+        *self.open.borrow_mut() = false;
+    }
+}
+
 /// Fake backends. `target` makes the fake capture report frames from that
 /// app instance and lists one window for it; it is also alive in the probe.
 pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
@@ -252,6 +341,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            overlay: None,
+            audio: None,
             open: Box::new(open),
         },
         handles,

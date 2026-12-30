@@ -13,13 +13,16 @@ use serde_json::{Value, json};
 
 use crate::ask::{Confirmer, Question};
 use crate::backend::{AxAction, Backends, OpenKind};
+use crate::disclosure;
+use crate::draw::{self, Item, Placement, Rect, Shape, Show, Spec, geometry};
 use crate::lines::{self, Line};
+use crate::live::{self, Live};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -83,6 +86,27 @@ fn another_freefall(error: String) -> String {
     }
 }
 
+/// The same element by role and name, wherever it is now.
+fn same_element(a: &AxElement, b: &AxElement) -> bool {
+    a.role == b.role && a.title == b.title && a.label == b.label && a.placeholder == b.placeholder && a.id == b.id
+}
+
+/// An element's frame in global points.
+fn element_rect(e: &AxElement, m: &Mapping) -> Rect {
+    let k = [m.region[2] / m.frame[0] as f64, m.region[3] / m.frame[1] as f64];
+    [
+        m.region[0] + e.x as f64 * k[0],
+        m.region[1] + e.y as f64 * k[1],
+        e.w as f64 * k[0],
+        e.h as f64 * k[1],
+    ]
+}
+
+/// The drawings, also after a panic on the painting thread.
+fn lock(store: &draw::SharedStore) -> std::sync::MutexGuard<'_, draw::Store> {
+    store.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
@@ -144,6 +168,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    voice_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -157,6 +182,7 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    live: Live,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -188,6 +214,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            voice_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -198,6 +225,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            live: Live::Off,
             monitor: None,
             confirmer: None,
             asked: None,
@@ -245,6 +273,18 @@ impl<T: Transport> Client<T> {
             // `open "Name"` runs here: without this the planner presses the
             // Windows key, which this mode refuses.
             capabilities.push(CAPABILITIES[2].to_string());
+        }
+        if let Some(o) = &self.b.overlay {
+            capabilities.push(CAPABILITIES[3].to_string());
+            // Private mode captures the target's own windows: no drawing is in them.
+            if target_app.is_none() {
+                capabilities.push(CAPABILITIES[4].to_string());
+            }
+            // Drive mode clicks at screen points: no drawing may catch one.
+            lock(&o.store()).click_through = self.cfg.mode == Mode::Drive;
+        }
+        if self.b.audio.is_some() {
+            capabilities.extend(CAPABILITIES[5..].iter().map(|c| c.to_string()));
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -320,6 +360,123 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// Ask the brain for a live voice conversation with `provider`. The
+    /// microphone opens only once the brain says that it is on.
+    pub fn start_live(&mut self, provider: &str, speak: bool) -> Result<(), String> {
+        if self.b.audio.is_none() {
+            return Err("this client has no microphone support, so no Live".into());
+        }
+        if self.stopped {
+            return Err("stopped by the user".into());
+        }
+        self.live = Live::Asked {
+            provider: provider.into(),
+            speak,
+        };
+        let start = LiveStart {
+            provider: Some(provider.into()),
+            speak: Some(speak),
+        };
+        self.send(ev::LIVE_START, &start)
+    }
+
+    /// Close the microphone and the speaker first, then tell the brain.
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        let was = std::mem::replace(&mut self.live, Live::Off);
+        if let Some(a) = &mut self.b.audio {
+            a.close();
+        }
+        if was == Live::Off {
+            return Ok(());
+        }
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    pub fn live(&self) -> &Live {
+        &self.live
+    }
+
+    fn live_state(&mut self, s: &LiveState) -> Result<(), String> {
+        if !s.on {
+            self.live = Live::Off;
+            if let Some(a) = &mut self.b.audio {
+                a.close();
+            }
+            return Ok(());
+        }
+        // Never asked for, or already stopped: the microphone stays closed.
+        let Live::Asked { provider, speak } = &self.live else {
+            return match self.live {
+                Live::On { .. } => Ok(()),
+                _ => self.send(ev::LIVE_STOP, &json!({})),
+            };
+        };
+        // A fallback model is fine, another company was not accepted.
+        let started = s.provider.as_deref().unwrap_or_default();
+        let to = |spec: &str| disclosure::recipient(spec, &|_| None);
+        let on = Live::On {
+            fps: s.fps.filter(|f| f.is_finite()).unwrap_or(1.0).clamp(0.2, 5.0),
+            speak: *speak,
+        };
+        let opened = if to(started) != to(provider) {
+            Err(format!("Live started with {started:?} instead of {provider:?}"))
+        } else {
+            self.b
+                .audio
+                .as_mut()
+                .ok_or("no microphone".into())
+                .and_then(|a| a.listen())
+        };
+        if let Err(e) = opened {
+            self.stop_live()?;
+            return Err(e);
+        }
+        self.live = on;
+        Ok(())
+    }
+
+    /// What the microphone heard, on its way to the live model.
+    fn send_voice(&mut self) -> Result<(), String> {
+        if self.stopped || !matches!(self.live, Live::On { .. }) {
+            return Ok(());
+        }
+        let Some(audio) = &mut self.b.audio else {
+            return Ok(());
+        };
+        let heard = match audio.heard() {
+            Ok(h) => h,
+            Err(e) => {
+                self.stop_live()?;
+                return Err(e);
+            }
+        };
+        for pcm in heard {
+            self.voice_seq = self.voice_seq.wrapping_add(1);
+            let packet = media::encode(MediaKind::AudioIn, self.now(), self.voice_seq, &pcm);
+            self.t.send_binary(packet)?;
+        }
+        Ok(())
+    }
+
+    /// The agent's voice, only while Live runs with spoken replies on.
+    fn play(&mut self, packet: &[u8]) {
+        if self.stopped || !matches!(self.live, Live::On { speak: true, .. }) {
+            return;
+        }
+        let Ok((MediaKind::VoiceOut, _, _, pcm)) = media::decode(packet) else {
+            return;
+        };
+        if let Some(audio) = &mut self.b.audio
+            && let Err(e) = audio.play(pcm)
+        {
+            // Said once: the conversation goes on in writing.
+            self.log.push(format!("no spoken replies: {e}"));
+            if let Live::On { speak, .. } = &mut self.live {
+                *speak = false;
+            }
+        }
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
@@ -385,6 +542,7 @@ impl<T: Transport> Client<T> {
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
+        self.follow_elements(&elements, truncated, &Mapping { region, frame: size });
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
         {
@@ -424,7 +582,14 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.send_draw_events()?;
+        self.send_voice()?;
         self.poll_confirm()?;
+        // The microphone fills a chunk every 40 ms.
+        let timeout = match self.live {
+            Live::On { .. } => timeout.min(Duration::from_millis(live::CHUNK_MS)),
+            _ => timeout,
+        };
         let timeout = if self.asked.is_some() {
             timeout.min(CONFIRM_POLL)
         } else {
@@ -435,7 +600,10 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(b)) => {
+                self.play(&b);
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
@@ -470,6 +638,12 @@ impl<T: Transport> Client<T> {
                 let seconds = confirm_wait(r.countdown_s);
                 self.asked = Some((r.confirm_id.clone(), Instant::now() + Duration::from_secs(seconds)));
                 self.log.push(format!("confirm asked: {}", r.summary));
+                // Drawings are above every window: none may hide or relabel
+                // the question. `put` refuses new ones until it is answered.
+                if let Some(o) = &self.b.overlay {
+                    lock(&o.store()).clear(false);
+                    o.wake();
+                }
                 if let Some(ui) = self.confirmer.as_mut() {
                     ui.ask(&Question {
                         id: r.confirm_id.clone(),
@@ -513,7 +687,15 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::LiveState(s) => self.live_state(s)?,
+            BrainEvent::LiveActivity(a) => {
+                if a.interrupted == Some(true)
+                    && let Some(audio) = &mut self.b.audio
+                {
+                    audio.flush();
+                }
+            }
+            BrainEvent::TaskUpdated(_) | BrainEvent::LiveTranscript(_) | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -615,6 +797,9 @@ impl<T: Transport> Client<T> {
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
+        }
+        if let Some(done) = self.draw(c) {
+            return done;
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
@@ -767,6 +952,196 @@ impl<T: Transport> Client<T> {
         Ok(json!({ "via": "workspace", "open": found.kind.as_str() }))
     }
 
+    /// A line that draws or points, when this client has an overlay: place
+    /// it, keep it off password fields, show it. It posts nothing, so it runs in
+    /// every mode. None: any other line.
+    fn draw(&mut self, c: &WireCommand) -> Option<Result<Value, String>> {
+        self.b.overlay.as_ref()?;
+        let seq = c.frame_seq.or(c.seq);
+        let mapping = self.frames.iter().find(|(s, _)| Some(*s) == seq).map(|(_, m)| *m);
+        // Without its frame only lines with no coordinates can run.
+        let size = mapping.map_or([u32::MAX; 2], |m| m.frame);
+        let show = match draw::parse(&c.line, size, c.element.as_ref().map(|e| e.n))? {
+            Ok(show) => show,
+            Err(e) => return Some(Err(format!("bad_command: {e}"))),
+        };
+        Some(self.show(c, show, mapping).map(|()| json!({ "via": "overlay" })))
+    }
+
+    fn show(&mut self, c: &WireCommand, show: Show, mapping: Option<Mapping>) -> Result<(), String> {
+        let element = match (show.element(), &c.element) {
+            (Some(_), Some(r)) => {
+                let target = self.binding().ok_or("no_target_app")?;
+                let e = self.resolve(target, r)?;
+                let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+                let at = element_rect(&e, &m);
+                Some((e, at))
+            }
+            _ => None,
+        };
+        let spec = match show {
+            Show::Draw(spec) => spec,
+            Show::Clear => {
+                let o = self.b.overlay.as_ref().ok_or("no overlay")?;
+                lock(&o.store()).clear(false);
+                o.wake();
+                return Ok(());
+            }
+        };
+        let o = self.b.overlay.as_ref().ok_or("no overlay")?;
+        let has_place = !spec.nums.is_empty() || element.is_some();
+        if spec.shape == Shape::Erase && !has_place {
+            lock(&o.store()).erase_id(spec.id.as_deref().unwrap_or_default());
+            o.wake();
+            return Ok(());
+        }
+        let (display, place) = if let Some((_, r)) = &element {
+            let d = geometry::display_at(&o.displays(), geometry::centre(*r)).ok_or("no display")?;
+            (d, geometry::place_on(&spec, *r, d.0, d.1))
+        } else if has_place {
+            let m = mapping.ok_or("no_frame_mapping")?;
+            let (x, y) = m.to_global(spec.nums[0], spec.nums[1])?;
+            let d = geometry::display_at(&o.displays(), [x, y]).ok_or("no display")?;
+            (d, geometry::place(&spec, &m, d.1))
+        } else {
+            // `answer "..."`: the display the user's pointer is on.
+            let at = o.pointer();
+            let d = geometry::display_at(&o.displays(), at).ok_or("no display")?;
+            let place = Placement {
+                rect: [at[0], at[1], 0.0, 0.0],
+                points: Vec::new(),
+                anchor: at,
+            };
+            (d, Some(place))
+        };
+        let place = place.ok_or("no_frame_mapping")?;
+        if spec.shape == Shape::Erase {
+            lock(&o.store()).erase_area(place.rect);
+            o.wake();
+            return Ok(());
+        }
+        self.put(spec, place, display, element.map(|(e, _)| e))
+    }
+
+    fn put(
+        &mut self,
+        spec: Spec,
+        place: Placement,
+        display: (Rect, f64),
+        element: Option<AxElement>,
+    ) -> Result<(), String> {
+        if self.asked.is_some() {
+            return Err("draw_paused: the user is answering a confirmation".into());
+        }
+        let target = self.binding();
+        let o = self.b.overlay.as_mut().ok_or("no overlay")?;
+        let mut item = Item::new(spec, place, display, o.measure());
+        item.element = element;
+        if lock(&o.store()).paused() {
+            return Err("draw_paused: the user turned drawing off".into());
+        }
+        let covers = item.covers();
+        let area = covers
+            .iter()
+            .copied()
+            .reduce(geometry::union)
+            .unwrap_or(item.place.rect);
+        let at = geometry::centre(item.place.rect);
+        let under = o
+            .under(area, at, target)
+            .map_err(|e| format!("draw_secure_field: cannot tell whether a password field is there ({e})"))?;
+        if under
+            .secure
+            .iter()
+            .any(|f| covers.iter().any(|c| geometry::intersects(*c, *f)))
+        {
+            return Err("draw_secure_field: never drawn over a password field".into());
+        }
+        let floating = item.spec.shape == Shape::Answer && item.card_target().is_none();
+        {
+            let store = o.store();
+            let mut store = lock(&store);
+            let t = store.now();
+            let id = store.add(item, t)?;
+            if let Some((window, origin)) = under.window.filter(|_| !floating) {
+                store.follow(id, window, origin);
+            }
+        }
+        o.wake();
+        Ok(())
+    }
+
+    /// Drawings on elements go where the element is now, or with it. A table
+    /// cut short does not prove that an element is gone.
+    fn follow_elements(&mut self, elements: &[AxElement], truncated: bool, m: &Mapping) {
+        let Some(o) = &self.b.overlay else {
+            return;
+        };
+        let store = o.store();
+        let mut store = lock(&store);
+        let t = store.now();
+        let drawn: Vec<(u64, AxElement)> = store
+            .items()
+            .iter()
+            .filter_map(|it| Some((it.id, it.element.clone()?)))
+            .collect();
+        for (id, old) in drawn {
+            let away = |e: &&AxElement| (e.x - old.x).abs() + (e.y - old.y).abs();
+            let now = elements.iter().filter(|e| same_element(e, &old)).min_by_key(away);
+            if now.is_some() || !truncated {
+                store.track_element(id, now.map(|e| (e.clone(), element_rect(e, m))), t);
+            }
+        }
+        drop(store);
+        o.wake();
+    }
+
+    /// Tell the brain what happened to its drawings.
+    fn send_draw_events(&mut self) -> Result<(), String> {
+        let Some(o) = &self.b.overlay else {
+            return Ok(());
+        };
+        let events = {
+            let store = o.store();
+            let mut store = lock(&store);
+            let t = store.now();
+            store.tick(t);
+            store.take_events()
+        };
+        for e in events {
+            if !self.stopped && self.session.is_some() {
+                self.send(ev::DRAW_EVENT, &e)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Drawings the user can still see.
+    pub fn drawings(&self) -> usize {
+        let Some(o) = &self.b.overlay else {
+            return 0;
+        };
+        lock(&o.store()).items().len()
+    }
+
+    /// The element a line names, read again: it must still be there with the
+    /// same role, name and frame.
+    fn resolve(&mut self, target: TargetBinding, r: &ElementRef) -> Result<AxElement, String> {
+        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
+        let el = table.iter().find(|e| e.n == Some(r.n)).cloned().ok_or("stale_target")?;
+        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+        let (now, _) = privacy::element_table(&tree, target, m.frame);
+        let near = |e: &AxElement| {
+            same_element(e, &el)
+                && (e.x - el.x).abs() <= 1
+                && (e.y - el.y).abs() <= 1
+                && (e.w - el.w).abs() <= 1
+                && (e.h - el.h).abs() <= 1
+        };
+        now.into_iter().find(near).ok_or("stale_target".into())
+    }
+
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
         let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
@@ -777,31 +1152,7 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
-        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
-        // Re-read: the element must still be there with the same role, name and frame.
-        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
-        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-        let (now, _) = privacy::element_table(&tree, target, m.frame);
-        let same = |e: &AxElement| {
-            e.role == el.role
-                && (
-                    e.title.as_ref(),
-                    e.label.as_ref(),
-                    e.placeholder.as_ref(),
-                    e.id.as_ref(),
-                ) == (
-                    el.title.as_ref(),
-                    el.label.as_ref(),
-                    el.placeholder.as_ref(),
-                    el.id.as_ref(),
-                )
-                && (e.x - el.x).abs() <= 1
-                && (e.y - el.y).abs() <= 1
-                && (e.w - el.w).abs() <= 1
-                && (e.h - el.h).abs() <= 1
-        };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        let current = self.resolve(target, r)?;
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -846,6 +1197,15 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if e.kind == (UserEventKind::KeyDown { escape: true })
+            && e.tag != safety::EVENT_TAG
+            && let Some(o) = &self.b.overlay
+        {
+            // One Esc wipes the drawings, and the brain hears it.
+            lock(&o.store()).clear(true);
+            o.wake();
+            self.send_draw_events()?;
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
@@ -854,6 +1214,8 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                // The microphone closes even if the brain cannot be told.
+                let _ = self.stop_live();
                 self.answer_confirm(false)?;
                 NackScope::Escape
             }
@@ -902,10 +1264,11 @@ impl<T: Transport> Client<T> {
     }
 }
 
-/// Exit, an error or a panic: never leave a key or button down.
+/// Exit, an error or a panic: never leave a key, a button or the microphone on.
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
+        let _ = self.stop_live();
     }
 }
 

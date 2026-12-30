@@ -3,7 +3,7 @@ failures, draw.event feedback and the answer card (docs/draw.md).
 
 No model calls, no OS input: the server runs on a unix socket (loopback TCP on
 Windows, ws_test_server.py), the planner is the scripted fake provider and the
-test plays a Mac client: only the Mac client draws so far.
+test plays a Mac client, and a Windows client where the platform matters.
 """
 
 import asyncio
@@ -294,16 +294,20 @@ def test_prompts_offer_drawing_only_to_clients_that_draw():
 
 # ----------------------------------------------------------------- server
 @asynccontextmanager
-async def client(mode="guide", capabilities=("ax.query", "ax.elements", "draw", "draw.visible"), target="FixtureApp"):
+async def client(
+    mode="guide",
+    capabilities=("ax.query", "ax.elements", "draw", "draw.visible"),
+    target="FixtureApp",
+    platform="macos",
+):
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
-            # A Mac client: drawing is not in the Windows and Linux clients yet.
             create = dict(
                 mode=mode,
                 modes=["dry-run", "background", mode],
                 capabilities=list(capabilities),
-                platform="macos",
+                platform=platform,
             )
             if target:
                 create["target_app"] = target
@@ -328,8 +332,9 @@ async def answer_all(ws, n, results=None):
     return lines
 
 
-def test_guide_answers_in_writing_and_draws(monkeypatch):
-    as_brain_host(monkeypatch, "macos")
+@pytest.mark.parametrize("platform", ["macos", "windows"])
+def test_guide_answers_in_writing_and_draws(monkeypatch, platform):
+    as_brain_host(monkeypatch, platform)
     planner = FakeProvider(
         script=[
             'answer "## Search\\n1. Type in the field\\n2. Click Search"\nstep 1 #1 "Type"\nbox #2 "Then this" @go\nclick 30 20\n'
@@ -339,7 +344,7 @@ def test_guide_answers_in_writing_and_draws(monkeypatch):
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
 
     async def run():
-        async with client() as (ws, s):
+        async with client(platform=platform) as (ws, s):
             await send(ws, "ax.elements", **payload(FIELD, SEARCH, SEND, RESULT))
             await asyncio.sleep(0.05)
             await send(ws, "input.text.append", text="how do I search")

@@ -13,6 +13,10 @@
 //!   element lines and posted window messages for raw lines in background
 //!   mode, never moving the pointer ([`background`]); SendInput tagged with
 //!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
+//! - drawing: one see-through window per drawing, painted with Direct2D; never
+//!   over a password field (`freefall_client_core::draw`, `win::overlay`).
+//! - live voice: WASAPI microphone and speaker, opened only with `--live` and
+//!   only once the brain says Live is on (`freefall_client_core::live`, `win::audio`).
 //! - open: `open "name"` starts an app of the Start menu, a plain folder or a
 //!   web link without taking the focus ([`open`], `win::open`).
 //! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
@@ -50,6 +54,10 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None if a.any_app => "your full screen (display 1), and may open apps and act in the one it opened,".into(),
         None => "your full screen (display 1)".into(),
+    };
+    let what = match &a.live {
+        Some(_) => format!("your microphone and {what}"),
+        None => what,
     };
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \
@@ -100,10 +108,10 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
         ..a.clone()
     };
     let owner_token = ensured.owner_token;
-    // A run without --text only checks the connection: no capture backend,
+    // A run without --text or --live only checks the connection: no capture backend,
     // no input hooks; the fake ones stand in and no frame is sent. It still
     // proves the token of the brain this run started.
-    let result = if a.text.is_none() {
+    let result = if a.text.is_none() && a.live.is_none() {
         let backends = fakes::backends(None).0;
         let hooks = RunHooks {
             owner_token,

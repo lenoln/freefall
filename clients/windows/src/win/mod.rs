@@ -1,15 +1,18 @@
 //! The real Windows backends. Compiled on Windows only; every decision they
 //! make lives in the OS-neutral modules next to this one, tested on any OS.
 
+pub mod audio;
 pub mod ax;
 pub mod capture;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
 pub mod open;
+pub mod overlay;
 pub mod probe;
 
 use freefall_client_core::backend::Backends;
+use freefall_client_core::draw::Overlay;
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -52,6 +55,14 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
+        // Opens nothing by itself: the microphone starts with Live only.
+        audio: Some(Box::new(audio::WinAudio::default())),
+        // Without it (no Direct2D, no UI Automation) the client works as
+        // before and does not announce drawing.
+        overlay: overlay::WinOverlay::new()
+            .inspect_err(|e| eprintln!("drawing is off: {e}"))
+            .ok()
+            .map(|o| Box::new(o) as Box<dyn Overlay>),
         open: Box::new(open::WinOpener),
     })
 }
