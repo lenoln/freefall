@@ -17,6 +17,7 @@ help:
 	@echo "make dmg         dist/Freefall.dmg with the brain inside (scripts/build_dmg.sh)"
 	@echo "make dmg-check   mount it and prove the app runs its bundled brain (scripts/check_dmg.sh)"
 	@echo "make bench-speed end of speech to feedback, first action and written answer, offline (scripts/bench_speed.py)"
+	@echo "make bench-mcp   p95 of each MCP tool, own time apart from model and safety waits, offline (scripts/bench_mcp.py)"
 	@echo "make bench-report  BENCHMARKS.md from the raw runs in benchmarks/ (scripts/bench_report.py)"
 	@echo "make test        Python tests and Swift tests"
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
@@ -301,6 +302,13 @@ ci-conflicts:
 .PHONY: bench-speed
 bench-speed: venv
 	$(PY) scripts/bench_speed.py $(ARGS)
+
+# Latency of each MCP tool over HTTP, Freefall's own time apart from the
+# simulated model, safety decider and app (benchmarks/mcp/README.md).
+# About five minutes; ARGS="--runs 10 --task-runs 5" for a quick look.
+.PHONY: bench-mcp
+bench-mcp: venv
+	$(PY) scripts/bench_mcp.py $(ARGS)
 
 # BENCHMARKS.md, rendered from the raw runs in benchmarks/ (never edit it by hand).
 .PHONY: bench-report
