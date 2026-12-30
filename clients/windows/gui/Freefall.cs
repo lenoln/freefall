@@ -336,13 +336,7 @@ for request in iter(sys.stdin.buffer.readline, b''):
     Process worker;
     string workerKey;
     string python = null; // Only the smoke test replaces the bundled interpreter.
-    string Python
-    {
-        get {
-            return python ?? Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(client)),
-                "brain", "python", "python.exe");
-        }
-    }
+    string Python { get { return python ?? BrainPython; } }
 
     // Returns the running Python, or starts one. Null means the OpenRouter key is missing.
     // A local provider never shares a process that has the key in its environment.
