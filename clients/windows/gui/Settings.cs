@@ -183,6 +183,7 @@ internal sealed partial class Freefall
         settings.Click += async delegate {
             Silence();
             using (var dialog = new SettingsDialog(this)) dialog.ShowDialog(this);
+            Warm();
             readiness = "";
             RefreshProvider();
             await CheckReady(false);
