@@ -16,7 +16,9 @@ internal sealed partial class Freefall
         public Action completed;
         public Action<string> recognized;
         public void Read(string text, Action finished) { spoken = text; completed = finished; }
-        public void StartDictation(Action<string> finished) { recognized = finished; }
+        public void StartDictation(Action<string> progress, Action<string> finished) { recognized = finished; }
+        public string Problem { get { return null; } }
+        public void Warm() {}
         public void StopReading() { spoken = null; }
         public void StopDictation() { recognized = null; }
         public void Dispose() {}
@@ -125,6 +127,42 @@ internal sealed partial class Freefall
         }
     }
 
+    async Task CheckLocalVoice()
+    {
+        if (LocalVoiceReady) throw new Exception("Voice without the installed Python");
+        var start = VoiceProcess(client, "dictation");
+        if (start.EnvironmentVariables.ContainsKey("OPENROUTER_API_KEY")) throw new Exception("Key given to the voice process");
+        var seen = new System.Collections.Generic.List<string>();
+        using (var local = new LocalDictation(start)) {
+            Func<Task<string>> ask = async delegate {
+                var answer = new TaskCompletionSource<string>();
+                local.Start(delegate(string text) { seen.Add(text); }, delegate(string text) { answer.TrySetResult(text); });
+                if (await Task.WhenAny(answer.Task, Task.Delay(15000)) != answer.Task) throw new Exception("No dictation answer");
+                return answer.Task.Result;
+            };
+            if (await ask() != "Onde fica o baú?" || local.Problem != null) throw new Exception("Local dictation");
+            if (seen.Count != 3 || !seen[1].Contains("Microfone ligado") || !seen[2].Contains("Transcrevendo"))
+                throw new Exception("Dictation progress: " + String.Join(" / ", seen));
+            if (await ask() != "" || local.Problem != null) throw new Exception("Silence");
+            if (await ask() != null || !local.Problem.Contains("bloqueado")) throw new Exception("Muted microphone");
+            bool late = false;
+            local.Start(delegate {}, delegate { late = true; }); // Turn 4 answers only after its cancel.
+            local.Stop();
+            await Task.Delay(700);
+            if (late) throw new Exception("Answer after the cancel");
+            if (await ask() != null || !local.Problem.Contains("parou")) throw new Exception("Worker crash");
+            if (await ask() != "Onde fica o baú?") throw new Exception("Worker restart");
+        }
+        string text2 = "";
+        bool? done = null;
+        using (var install = new VoiceInstall(VoiceProcess(client, "install"),
+            delegate(string text) { text2 += text + "|"; }, delegate(bool ok) { done = ok; })) {
+            install.Start();
+            for (int n = 0; n < 100 && done == null; n++) await Task.Delay(100);
+        }
+        if (done != true || !text2.Contains("42%")) throw new Exception("Voice download: " + text2);
+    }
+
     void CheckAssistant()
     {
         var fake = new FakeVoice();
@@ -181,13 +219,20 @@ internal sealed partial class Freefall
         act.Checked = true;
         targets.SelectedIndex = 0;
         task.Text = Smoke.Example;
-        if (send.Enabled) throw new Exception("Action consent required");
+        // Dictation that edits the task after the box was checked clears it:
+        // Executar must ask, and only "Sim" starts the client.
         consent.Checked = true;
-        if (!send.Enabled) throw new Exception("Action ready");
+        task.Text = Smoke.Example + " ";
+        string said = null;
+        tell = delegate(string text, bool question) { said = text; return false; };
+        send.PerformClick();
+        if (consent.Checked || active != null || said == null || !said.Contains(Smoke.Example) || !said.Contains("tela inteira"))
+            throw new Exception("Action consent required");
+        tell = delegate(string text, bool question) { said = text; return question; };
         var run = Act();
         await Answers(answers);
         await run;
-        if (prompt != null || act.Checked || active != null || consent.Checked) throw new Exception("Action cleanup");
+        if (prompt != null || !act.Checked || active != null || consent.Checked) throw new Exception("Action cleanup");
         return reply.Text;
     }
 
@@ -208,6 +253,42 @@ internal sealed partial class Freefall
         screen.Checked = false;
         if (!act.Visible || consent.Visible || !notice.Visible || !shortcut.Visible || send.Text != "Enviar")
             throw new Exception("Text after actions");
+        string why = null;
+        tell = delegate(string text, bool question) { why = text; return true; };
+        act.Checked = true;
+        send.PerformClick();
+        if (active != null || why == null || !why.Contains("dite a tarefa")) throw new Exception("Empty action");
+        why = null;
+        StartSession();
+        if (session != null || why == null || !why.Contains("só conversa")) throw new Exception("Voice with actions");
+        var chosen = prefs;
+        prefs = new Preferences { Server = Ollama, TextModel = "texto", Vision = "foto" };
+        task.Text = "Abra o Bloco de Notas";
+        send.PerformClick();
+        if (active != null || !why.Contains("OpenRouter")) throw new Exception("Local action");
+        prefs = chosen;
+        foreach (string kind in new[] { "wait", "hold" }) {
+            act.Checked = true;
+            task.Text = kind;
+            var waiting = Act();
+            if (send.Enabled || !stop.Enabled) throw new Exception("Action running");
+            await Task.Delay(1000);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            stop.PerformClick();
+            await waiting;
+            if (!reply.Text.Contains("Execução interrompida") || active != null || stop.Enabled ||
+                clock.ElapsedMilliseconds > 6000) throw new Exception("Stop action " + kind + " " + clock.ElapsedMilliseconds);
+            ClearChat();
+        }
+        if (!OpensSomething("Abra o Bloco de Notas") || OpensSomething("Reabra a nota")) throw new Exception("Open request");
+        act.Checked = true;
+        targets.Items.Add(new ActionTarget("notepad", "x"));
+        targets.SelectedIndex = targets.Items.Count - 1;
+        task.Text = "Abra o Paint";
+        tell = delegate(string text, bool question) { why = text; return false; };
+        send.PerformClick();
+        if (active != null || !why.Contains("Abrir o que for preciso")) throw new Exception("Open in one app");
+        ClearChat();
         save.Checked = false;
         if (!(await RunAction(true, true)).Contains("Notas apagadas")) throw new Exception("Approved action");
         ClearChat();
@@ -279,6 +360,7 @@ internal sealed partial class Freefall
         CheckSettings();
         CheckAssistant();
         await CheckActions();
+        await CheckLocalVoice();
         StartSession();
         await session.CheckSession((FakeVoice)speech);
         if (session != null || !Visible) throw new Exception("Session cleanup");
@@ -396,6 +478,14 @@ class Smoke
     static int Acting(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
+        if (args[args.Length - 1] == "wait") { System.Threading.Thread.Sleep(10000); return 0; }
+        if (args[args.Length - 1] == "hold") {
+            // Leaves a program behind that keeps this one's output open.
+            using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                Application.ExecutablePath, "--mode background wait") { UseShellExecute = false })) {}
+            System.Threading.Thread.Sleep(10000);
+            return 0;
+        }
         if (Array.IndexOf(args, "--ask-parent") < 0 || args[args.Length - 1] != Example) return 3;
         Console.WriteLine("session test");
         Console.WriteLine("ask: {\"id\":\"consent\",\"kind\":\"consent\",\"text\":\"OpenRouter\",\"seconds\":120}");
@@ -410,11 +500,39 @@ class Smoke
         return 0;
     }
 
+    // The stdin and stdout side of src/freefall/audio/dictation.py.
+    static int Dictating()
+    {
+        string line;
+        int count = 0;
+        while ((line = Console.ReadLine()) != null) {
+            if (line == "cancel") { Console.WriteLine("{\"turn\": 4, \"event\": \"text\", \"text\": \"tarde\"}"); continue; }
+            if (!line.StartsWith("start ", StringComparison.Ordinal)) continue; // Like the real one.
+            string turn = "{\"turn\": " + line.Substring(6) + ", \"event\": ";
+            switch (++count) {
+                case 1:
+                    Console.WriteLine(turn + "\"listening\"}");
+                    Console.WriteLine(turn + "\"heard\"}");
+                    Console.WriteLine(turn + "\"text\", \"text\": \"Onde fica o ba\\u00fa?\"}");
+                    break;
+                case 2: Console.WriteLine(turn + "\"text\", \"text\": \"\"}"); break;
+                case 3: Console.WriteLine(turn + "\"error\", \"code\": \"muted\"}"); break;
+                case 5: return 1;
+            }
+        }
+        return 0;
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
         if (args.Length > 0) {
             if (args.Length > 1 && args[1] == "background") return Acting(args);
+            if (args.Length == 1 && args[0] == "dictation") return Dictating();
+            if (args.Length == 1 && args[0] == "install") {
+                Console.WriteLine("progress 0.42\nprogress 1.00\nready");
+                return 0;
+            }
             if (args.Length != 4 || args[0] != "--mode" || args[1] != "dry-run" || args[2] != "--text") return 2;
             if (args[3] == "wait") System.Threading.Thread.Sleep(10000);
             if (args[3] != Example) return 3;

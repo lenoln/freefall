@@ -43,11 +43,22 @@ internal sealed partial class Freefall
     void StartSession()
     {
         if (!prefs.Valid() || session != null || active != null || recording || reviewing || !Enabled) return;
+        if (act.Checked) {
+            tell("O modo de voz só conversa e não executa ações. Para falar uma ação, clique no campo de texto, use Win + H ou Ditar e depois clique em Executar.", false);
+            return;
+        }
         if (task.TextLength > 0) {
             MessageBox.Show(this, "Envie ou limpe a mensagem atual antes de iniciar o modo de voz.");
             return;
         }
         Silence();
+        if (LocalVoiceReady) {
+            // Loads the model while the person reads the authorization.
+            try {
+                if (speech == null) speech = CreateSpeech();
+                speech.Warm();
+            } catch (Exception) { /* Reported when the microphone starts. */ }
+        }
         var panel = new VoicePanel(this);
         session = panel;
         floating.Checked = false;
@@ -93,7 +104,7 @@ internal sealed partial class Freefall
             host = owner;
             launchDictation = LaunchWindowsDictation;
             transmit = owner.Chat;
-            Text = "Freefall PT 2.7   •   Voz";
+            Text = "Freefall PT 2.8   •   Voz";
             Font = owner.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -119,8 +130,9 @@ internal sealed partial class Freefall
             Add(input, "", 18, 94, 448, 30);
             input.AccessibleName = "Entrada de voz";
             input.Items.Add("Win + H • ditado do Windows");
-            input.Items.Add("Microfone local • uma frase por vez");
-            input.SelectedIndex = 0;
+            input.Items.Add(owner.LocalVoiceReady ? "Voz local • reconhecida neste computador" :
+                "Microfone local • reconhecedor antigo do Windows");
+            input.SelectedIndex = owner.LocalVoiceReady ? 1 : 0;
             Add(continuous, "Conversa contínua • voltar a ouvir após cada resposta", 18, 130, 448, 36);
             continuous.CheckedChanged += delegate { ExplainSession(); };
             Add(details, "", 18, 174, 448, 154);
@@ -186,7 +198,9 @@ internal sealed partial class Freefall
             if (host.prefs.Wake) status.Text = "Inicie cada frase com “Freefall”";
             details.Text = (input.SelectedIndex == 0 ?
                 "Use Win + H. A Microsoft pode receber áudio. Qualquer texto digitado, colado ou ditado será enviado após 3 segundos sem edição. Pare o ditado pelo Windows." :
-                "O microfone local ouve uma frase por pergunta. Ao reconhecer a fala, aguarda 3 segundos antes do envio.") +
+                (host.LocalVoiceReady ? "O áudio é transcrito neste computador e não é gravado." :
+                    "Para usar a voz local, baixe em IA e configurações, na aba Voz e jogo.") +
+                " O microfone ouve uma frase por pergunta e aguarda 3 segundos antes do envio.") +
                 (continuous.Checked ? (input.SelectedIndex == 0 ?
                     " O Freefall acionará Win + H no campo em foco ao iniciar e após a leitura." :
                     " O microfone será reativado automaticamente após cada leitura.") : "") +
@@ -298,8 +312,13 @@ internal sealed partial class Freefall
             try {
                 if (host.speech == null) host.speech = host.CreateSpeech();
                 host.speech.StartDictation(delegate(string text) {
+                    if (generation == turn && phase == Phase.Listening) status.Text = text;
+                }, delegate(string text) {
                     if (generation != turn || phase != Phase.Listening) return;
-                    if (String.IsNullOrWhiteSpace(text)) { Ready("Não ouvi a pergunta. Tente de novo."); return; }
+                    if (String.IsNullOrWhiteSpace(text)) {
+                        Ready(host.speech.Problem ?? "Não ouvi a pergunta. Tente de novo.");
+                        return;
+                    }
                     words.Text = text;
                     Changed();
                 });

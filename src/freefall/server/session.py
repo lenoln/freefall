@@ -24,7 +24,7 @@ from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
-from ..brain.prompt import BACKGROUND_HINT
+from ..brain.prompt import BACKGROUND_HINT, WINDOWS_BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -1022,6 +1022,7 @@ class Session:
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
+                can_open="open" in self.capabilities and not self.local,
                 background=self.mode == "background",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
@@ -1032,6 +1033,8 @@ class Session:
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
+        if planning and b.cfg.can_open and self.mode == "background" and resolve_platform(self.platform) == "windows":
+            b.hints.append(WINDOWS_BACKGROUND_HINT)
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []

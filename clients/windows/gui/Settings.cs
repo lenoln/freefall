@@ -193,9 +193,10 @@ internal sealed partial class Freefall
     void RefreshProvider()
     {
         state.AutoEllipsis = true;
-        state.Text = screen.Checked ? "Analisar tela • " + prefs.Server : prefs.Server + "  •  " + prefs.TextModel;
+        state.ForeColor = act.Checked ? Color.FromArgb(176, 74, 0) : Teal;
+        state.Text = screen.Checked ? "Analisar tela • " + prefs.Server : "Conversa  •  " + prefs.Server + "  •  " + prefs.TextModel;
         if (prefs.Server == Ollama && readiness != "" && !screen.Checked) state.Text = readiness;
-        if (act.Checked) state.Text = "Executar ações • confirmação ligada";
+        if (act.Checked) state.Text = "MODO AÇÕES  •  age no computador";
         if (!prefs.Valid()) state.Text = "Revise as configurações de IA";
         notice.Text = !prefs.Valid() ? "Selecione os modelos em IA e configurações." :
             prefs.Server + " recebe a pergunta e até 6 trocas anteriores, inclusive descrições da tela." +
@@ -330,7 +331,7 @@ internal sealed partial class Freefall
         }
     }
 
-    sealed class SettingsDialog : Form
+    sealed partial class SettingsDialog : Form
     {
         readonly Freefall app;
         readonly ComboBox provider = new ComboBox(), chat = new ComboBox(), vision = new ComboBox(), voices = new ComboBox();
@@ -484,7 +485,7 @@ internal sealed partial class Freefall
         {
             app = owner;
             var p = app.prefs;
-            Text = "Freefall PT 2.7   •   Configurações";
+            Text = "Freefall PT 2.8   •   Configurações";
             Font = owner.Font;
             ForeColor = Ink;
             ClientSize = new Size(574, 510);
@@ -559,7 +560,8 @@ internal sealed partial class Freefall
             volume.Value = p.Volume;
             Put(voice, wake, "Exigir “Freefall” no início da pergunta de voz", 18, 236, 492, 32);
             wake.Checked = p.Wake;
-            Put(voice, new Label(), "Só nas sessões de voz autorizadas. O filtro usa a transcrição. O ditado Win + H pode enviar áudio à Microsoft mesmo com IA local.", 18, 280, 486, 98);
+            Put(voice, new Label(), "Só nas sessões de voz autorizadas. O filtro usa a transcrição. O ditado Win + H pode enviar áudio à Microsoft mesmo com IA local.", 18, 268, 486, 48);
+            SetupLocalVoice(voice);
             Put(personal, new Label(), "Preferências que o modelo deve lembrar", 18, 18, 496, 26);
             memory.Multiline = true; memory.MaxLength = 1000; memory.ScrollBars = ScrollBars.Vertical;
             Put(personal, memory, p.Memory ?? "", 18, 50, 496, 112);
@@ -685,7 +687,7 @@ internal sealed partial class Freefall
             catch (Exception) { MessageBox.Show(this, "Não foi possível salvar as configurações protegidas."); return; }
             app.readinessVersion++;
             app.prefs = next;
-            if (app.speech != null) { app.speech.Dispose(); app.speech = null; }
+            app.DropSpeech();
             app.screen.Checked = false;
             app.consent.Checked = false;
             app.RefreshProvider();

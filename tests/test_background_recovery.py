@@ -17,7 +17,7 @@ import asyncio
 
 import pytest
 
-from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
+from freefall.brain.prompt import BACKGROUND_HINT, WINDOWS_BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
@@ -81,6 +81,33 @@ def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkey
     # The second turn was told what happened and what to do instead.
     feedback = seen[1][1]
     assert "press cmd+l did not run (no_target_app)" in feedback and 'open "App name"' in feedback
+
+
+def test_a_windows_client_that_opens_apps_says_so_to_the_planner(monkeypatch):
+    # Freefall PT 2.7: "Abra o Bloco de Notas" ended with the model saying the
+    # Windows key is refused, since nothing told it about open "Name".
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [["press win"], ['open "Notepad"', 'done "aberto"']], seen)
+
+    async def run():
+        async with client("background", platform="windows") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.capabilities.add("open")
+            await send(ws, "input.text.append", text="Abra o Bloco de Notas")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'open "Notepad"'  # press win never went out
+            await ack(ws, first)
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    system, context = seen[0]
+    assert 'open "Name"' in system and "Press win to open Start" not in system and "copy X Y W H" not in system
+    assert WINDOWS_BACKGROUND_HINT in context
+    assert 'write open "App Name"' in seen[1][1]
+    # A client bound to one app, or without the capability, gets no such line.
+    assert 'open "Name"' not in system_prompt(platform="windows", app_client=True)
 
 
 def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatch):
