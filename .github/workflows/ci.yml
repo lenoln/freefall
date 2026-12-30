@@ -312,6 +312,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "GUI test compilation failed" }
           & $smoke
           if ($LASTEXITCODE -ne 0) { throw "GUI smoke test failed" }
+      - name: Time Freefall PT to the first text
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r scripts/brain-lock-windows.txt
+          if ($LASTEXITCODE -ne 0) { throw "locked Python packages failed to install" }
+          $python = (Get-Command python).Source
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $bench = Join-Path $env:RUNNER_TEMP 'Bench.exe'
+          $Speech = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\System.Speech.dll'
+          if (!(Test-Path $Speech)) { $Speech = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Speech\v4.0_4.0.0.0__31bf3856ad364e35\System.Speech.dll' }
+          & $compiler /nologo /noconfig /codepage:65001 /platform:x64 /main:Bench /reference:System.dll /reference:System.Core.dll "/reference:$Speech" /reference:System.Security.dll /reference:System.Runtime.Serialization.dll /reference:System.Xml.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll "/out:$bench" clients\windows\gui\Freefall.cs clients\windows\gui\Actions.cs clients\windows\gui\LocalVoice.cs clients\windows\gui\Conversation.cs clients\windows\gui\Assistant.cs clients\windows\gui\VoiceSession.cs clients\windows\gui\Settings.cs clients\windows\gui\bench\Bench.cs
+          if ($LASTEXITCODE -ne 0) { throw "GUI benchmark compilation failed" }
+          & $bench $python clients/windows/gui/bench/fake_server.py 200
+          if ($LASTEXITCODE -ne 0) { throw "time to first text is above 200 ms at p95" }
       - name: Build the MSI
         shell: pwsh
         run: clients/windows/packaging/build-msi.ps1 -HostPython python
