@@ -1486,3 +1486,20 @@ fn no_drawing_covers_an_open_confirmation() {
     brain.expect("confirm.reply");
     assert_eq!(command(&mut brain, &mut c, draw("c3"))[0]["ok"], json!(true));
 }
+
+#[test]
+fn a_full_screen_background_client_announces_open_drawing_and_live_together() {
+    let (client_end, brain_end) = mem_pair();
+    let mut b = fakes::backends(None).0;
+    b.overlay = Some(Box::new(FakeOverlay::default()));
+    b.audio = Some(Box::new(FakeAudio::default()));
+    let mut cfg = ClientConfig::new("freefall-windows/0.3");
+    cfg.mode = Mode::Background;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
+    Client::new(cfg, client_end, b).start(T).unwrap();
+    assert_eq!(
+        brain.expect("session.create")["capabilities"],
+        json!(["ax.query", "open", "draw", "draw.visible", "live", "voice.out"])
+    );
+}

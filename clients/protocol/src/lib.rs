@@ -99,7 +99,15 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 
 /// Capabilities these clients implement. `draw` only with an overlay and
 /// `live` only with a microphone (both Windows).
-pub const CAPABILITIES: [&str; 6] = ["ax.query", "ax.elements", "draw", "draw.visible", "live", "voice.out"];
+pub const CAPABILITIES: [&str; 7] = [
+    "ax.query",
+    "ax.elements",
+    "open",
+    "draw",
+    "draw.visible",
+    "live",
+    "voice.out",
+];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]

@@ -269,18 +269,22 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        } else if self.cfg.mode == Mode::Background {
+            // `open "Name"` runs here: without this the planner presses the
+            // Windows key, which this mode refuses.
+            capabilities.push(CAPABILITIES[2].to_string());
         }
         if let Some(o) = &self.b.overlay {
-            capabilities.push(CAPABILITIES[2].to_string());
+            capabilities.push(CAPABILITIES[3].to_string());
             // Private mode captures the target's own windows: no drawing is in them.
             if target_app.is_none() {
-                capabilities.push(CAPABILITIES[3].to_string());
+                capabilities.push(CAPABILITIES[4].to_string());
             }
             // Drive mode clicks at screen points: no drawing may catch one.
             lock(&o.store()).click_through = self.cfg.mode == Mode::Drive;
         }
         if self.b.audio.is_some() {
-            capabilities.extend(CAPABILITIES[4..].iter().map(|c| c.to_string()));
+            capabilities.extend(CAPABILITIES[5..].iter().map(|c| c.to_string()));
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();

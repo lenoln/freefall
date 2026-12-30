@@ -233,6 +233,9 @@ if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+# Freefall PT's dictation: the speech engine and the microphone.
+& $Python -I -B -c "import numpy, onnx_asr, onnxruntime, sounddevice, freefall.audio.dictation; print('local speech ok')"
+if ($LASTEXITCODE -ne 0) { throw "the local speech engine does not import" }
 # The launchers: freefall.cmd (the Start menu entry) starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
@@ -258,7 +261,7 @@ $Compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $Gui = Join-Path $Stage 'Freefall-PT.exe'
 $Speech = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\System.Speech.dll'
 if (!(Test-Path $Speech)) { $Speech = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Speech\v4.0_4.0.0.0__31bf3856ad364e35\System.Speech.dll' }
-& $Compiler /nologo /noconfig /codepage:65001 /target:winexe /platform:x64 /optimize+ /reference:System.dll /reference:System.Core.dll "/reference:$Speech" /reference:System.Security.dll /reference:System.Runtime.Serialization.dll /reference:System.Xml.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll "/out:$Gui" (Join-Path $Root 'clients\windows\gui\Freefall.cs') (Join-Path $Root 'clients\windows\gui\Conversation.cs') (Join-Path $Root 'clients\windows\gui\Assistant.cs') (Join-Path $Root 'clients\windows\gui\VoiceSession.cs') (Join-Path $Root 'clients\windows\gui\Settings.cs') (Join-Path $Root 'clients\windows\gui\Actions.cs')
+& $Compiler /nologo /noconfig /codepage:65001 /target:winexe /platform:x64 /optimize+ /reference:System.dll /reference:System.Core.dll "/reference:$Speech" /reference:System.Security.dll /reference:System.Runtime.Serialization.dll /reference:System.Xml.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll "/out:$Gui" (Join-Path $Root 'clients\windows\gui\Freefall.cs') (Join-Path $Root 'clients\windows\gui\Conversation.cs') (Join-Path $Root 'clients\windows\gui\Assistant.cs') (Join-Path $Root 'clients\windows\gui\VoiceSession.cs') (Join-Path $Root 'clients\windows\gui\Settings.cs') (Join-Path $Root 'clients\windows\gui\LocalVoice.cs') (Join-Path $Root 'clients\windows\gui\Actions.cs')
 if ($LASTEXITCODE -ne 0) { throw "Freefall PT compilation failed" }
 
 # Nothing in the package may name the checkout or the stage folder: fail the

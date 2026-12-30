@@ -95,7 +95,7 @@ pub fn main() -> i32 {
 /// (public #1213), before anything is shared.
 fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
     let exe = std::env::current_exe().unwrap_or_default();
-    let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
+    let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT, a.ask_parent)?;
     let mut started = ensured.started;
     if let Some(b) = &started {
         for note in b.notes() {

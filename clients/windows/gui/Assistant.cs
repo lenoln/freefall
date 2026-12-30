@@ -247,12 +247,12 @@ internal sealed partial class Freefall
             recording = true;
             state.Text = "Ouvindo • diga uma frase";
             UpdateButtons();
-            speech.StartDictation(delegate(string text) {
-                FinishDictation(text, "Não entendi. Tente novamente.");
+            speech.StartDictation(delegate(string text) { state.Text = text; }, delegate(string text) {
+                FinishDictation(text, speech.Problem ?? "Não entendi. Tente novamente.");
             });
         } catch (Exception) {
             FinishDictation(null, "Ditado do Windows • Win + H");
-            MessageBox.Show(this, "O reconhecimento local em português ou o microfone não está disponível. Confira as permissões do microfone. Para usar o ditado do Windows, selecione o teclado português e pressione Win + H no campo de mensagem. Esse recurso pode enviar áudio à Microsoft.", "Ditado em português");
+            MessageBox.Show(this, "A voz local ainda não está pronta. Baixe em IA e configurações, na aba Voz e jogo, e confira as permissões do microfone. Para usar o ditado do Windows, selecione o teclado português e pressione Win + H no campo de mensagem. Esse recurso pode enviar áudio à Microsoft.", "Ditado em português");
             task.Focus();
         }
     }
@@ -275,7 +275,9 @@ internal sealed partial class Freefall
     interface ISpeech : IDisposable
     {
         void Read(string text, Action finished);
-        void StartDictation(Action<string> finished);
+        void StartDictation(Action<string> progress, Action<string> finished);
+        string Problem { get; }
+        void Warm();
         void StopReading();
         void StopDictation();
     }
@@ -290,12 +292,19 @@ internal sealed partial class Freefall
         return names.ToArray();
     }
 
-    ISpeech CreateSpeech() { return new SpeechService(prefs); }
+    ISpeech CreateSpeech()
+    {
+        return new SpeechService(prefs, LocalVoiceReady ?
+            new LocalDictation(VoiceProcess(BrainPython, "-I -B -m freefall.audio.dictation --model " + VoiceModel)) : null);
+    }
 
     sealed class SpeechService : ISpeech
     {
         readonly Preferences options;
-        public SpeechService(Preferences p) { options = p; }
+        readonly LocalDictation local; // null: use the old Windows recognizer, when there is one
+        public SpeechService(Preferences p, LocalDictation recognizer) { options = p; local = recognizer; }
+        public string Problem { get { return local == null ? null : local.Problem; } }
+        public void Warm() { if (local != null) local.Warm(); }
         SpeechSynthesizer reader;
         SpeechRecognitionEngine engine;
 
@@ -323,8 +332,9 @@ internal sealed partial class Freefall
             reader.SpeakAsync(text);
         }
 
-        public void StartDictation(Action<string> finished)
+        public void StartDictation(Action<string> progress, Action<string> finished)
         {
+            if (local != null) { local.Start(progress, finished); return; }
             RecognizerInfo pick = null;
             foreach (var info in SpeechRecognitionEngine.InstalledRecognizers()) {
                 if (info.Culture.TwoLetterISOLanguageName != "pt") continue;
@@ -360,12 +370,18 @@ internal sealed partial class Freefall
 
         public void StopDictation()
         {
+            if (local != null) local.Stop();
             var old = engine;
             engine = null;
             if (old != null) old.Dispose();
         }
 
-        public void Dispose() { StopDictation(); StopReading(); }
+        public void Dispose()
+        {
+            StopDictation();
+            StopReading();
+            if (local != null) local.Dispose();
+        }
     }
 
     sealed class MonitorChoice

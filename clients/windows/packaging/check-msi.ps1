@@ -120,6 +120,10 @@ $Python = Join-Path $InstallDir "brain\python\python.exe"
 & $Python -I -B -c "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('installed brain imports')"
 if ($LASTEXITCODE -ne 0) { throw "the installed brain does not import" }
 
+# Freefall PT's local voice: the engine is there and only the model is missing.
+$Speech = @(& $Python -I -B -m freefall.cli speech-model status)
+if ($LASTEXITCODE -ne 0 -or $Speech -contains "needs-runtime" -or -not ($Speech -match "^parakeet:v3 (ready|missing)$")) { throw "local speech: $($Speech -join '; ')" }
+
 Write-Host "uninstall"
 Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $Logs 'uninstall.log')`"")
 if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
