@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, OpenKind, OpenTarget, Opener};
+use crate::backend::{Accessibility, Audio, AxAction, Backends, Capture, Frame, Input, OpenKind, OpenTarget, Opener};
 use crate::draw::{Font, Measure, Overlay, Pt, Rect, SharedStore, Under};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -262,6 +262,49 @@ pub struct FakeHandles {
     pub open_app: Rc<RefCell<Option<TargetBinding>>>,
 }
 
+/// Never opens a device: tests queue what it hears and read what it played.
+#[derive(Clone, Default)]
+pub struct FakeAudio {
+    pub open: Rc<RefCell<bool>>,
+    /// What `listen` and `heard` answer instead, when set.
+    pub fail: Rc<RefCell<Option<String>>>,
+    pub mic: Rc<RefCell<Vec<Vec<u8>>>>,
+    pub played: Rc<RefCell<Vec<Vec<u8>>>>,
+    pub flushed: Rc<RefCell<u32>>,
+}
+
+impl FakeAudio {
+    fn check(&self) -> Result<(), String> {
+        self.fail.borrow().clone().map_or(Ok(()), Err)
+    }
+}
+
+impl Audio for FakeAudio {
+    fn listen(&mut self) -> Result<(), String> {
+        self.check()?;
+        *self.open.borrow_mut() = true;
+        Ok(())
+    }
+    fn heard(&mut self) -> Result<Vec<Vec<u8>>, String> {
+        self.check()?;
+        Ok(if *self.open.borrow() {
+            self.mic.take()
+        } else {
+            Vec::new()
+        })
+    }
+    fn play(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.played.borrow_mut().push(pcm.to_vec());
+        Ok(())
+    }
+    fn flush(&mut self) {
+        *self.flushed.borrow_mut() += 1;
+    }
+    fn close(&mut self) {
+        *self.open.borrow_mut() = false;
+    }
+}
+
 /// Fake backends. `target` makes the fake capture report frames from that
 /// app instance and lists one window for it; it is also alive in the probe.
 pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
@@ -299,6 +342,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             input: Box::new(input),
             probe: Box::new(probe),
             overlay: None,
+            audio: None,
             open: Box::new(open),
         },
         handles,

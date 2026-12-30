@@ -84,6 +84,22 @@ pub trait Input {
     }
 }
 
+/// The microphone and the speaker of Live mode, both 24 kHz mono PCM16 (little
+/// endian). Nothing is opened before `listen`, and `close` ends both.
+/// Windows: WASAPI.
+pub trait Audio {
+    /// Open the default microphone.
+    fn listen(&mut self) -> Result<(), String>;
+    /// What the microphone heard since the last call, in 40 ms chunks. An
+    /// error: it went away.
+    fn heard(&mut self) -> Result<Vec<Vec<u8>>, String>;
+    /// Play after what is already queued. An error: there is no speaker.
+    fn play(&mut self, pcm: &[u8]) -> Result<(), String>;
+    /// The user spoke over the agent: drop what is still queued.
+    fn flush(&mut self);
+    fn close(&mut self);
+}
+
 /// What `open "name"` resolved to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenTarget {
@@ -151,5 +167,7 @@ pub struct Backends {
     pub probe: Box<dyn ProcessProbe>,
     /// Drawing on screen; None: the client does not send the `draw` capability.
     pub overlay: Option<Box<dyn Overlay>>,
+    /// Live voice; None: the client does not send the `live` capability.
+    pub audio: Option<Box<dyn Audio>>,
     pub open: Box<dyn Opener>,
 }

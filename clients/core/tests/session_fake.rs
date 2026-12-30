@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{AxAction, Input};
 use freefall_client_core::draw::Under;
-use freefall_client_core::fakes::{self, FakeHandles, FakeOverlay};
+use freefall_client_core::fakes::{self, FakeAudio, FakeHandles, FakeOverlay};
+use freefall_client_core::live::{CHUNK, Live};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
@@ -1334,6 +1335,134 @@ fn without_an_overlay_the_client_does_not_say_it_draws() {
     brain.say("session.created", json!({"session": "s_1", "brain": "test"}));
     c.start(T).unwrap();
     assert_eq!(brain.expect("session.create")["capabilities"], json!(["ax.query"]));
+}
+
+fn talking() -> (Client<MemTransport>, Brain, FakeAudio) {
+    let (client_end, brain_end) = mem_pair();
+    let audio = FakeAudio::default();
+    let mut b = fakes::backends(None).0;
+    b.audio = Some(Box::new(audio.clone()));
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), client_end, b);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    assert_eq!(create["capabilities"], json!(["ax.query", "live", "voice.out"]));
+    (c, brain, audio)
+}
+
+fn live_on(brain: &mut Brain, c: &mut Client<MemTransport>, provider: &str) -> Result<(), String> {
+    brain.say(
+        "live.state",
+        json!({"on": true, "provider": provider, "fps": 2, "audio_rate": 24000}),
+    );
+    c.pump(T).map(|_| ())
+}
+
+#[test]
+fn the_microphone_opens_once_the_brain_says_live_is_on_and_streams_in_order() {
+    let (mut c, mut brain, audio) = talking();
+    audio.mic.borrow_mut().push(vec![9; CHUNK]);
+    c.pump(Duration::ZERO).unwrap();
+    assert!(brain.idle(), "nothing is heard without Live");
+    c.start_live("gemini-live", false).unwrap();
+    assert_eq!(
+        brain.expect("live.start"),
+        json!({"provider": "gemini-live", "speak": false})
+    );
+    assert!(!*audio.open.borrow(), "asked is not on");
+    // A fallback model of the same company is what the user accepted.
+    live_on(&mut brain, &mut c, "gemini-live:gemini-4-live").unwrap();
+    assert!(*audio.open.borrow());
+    assert_eq!(c.live(), &Live::On { fps: 2.0, speak: false });
+    audio.mic.borrow_mut().push(vec![7; CHUNK]);
+    c.pump(Duration::ZERO).unwrap();
+    for (seq, sample) in [(1, 9), (2, 7)] {
+        let Some(Incoming::Binary(b)) = brain.0.recv(T).unwrap() else {
+            panic!("no sound")
+        };
+        let (kind, _, n, pcm) = media::decode(&b).unwrap();
+        assert_eq!((kind as u8, n, pcm), (2, seq, &[sample; CHUNK][..]));
+    }
+}
+
+#[test]
+fn another_company_never_gets_the_microphone() {
+    let (mut c, mut brain, audio) = talking();
+    c.start_live("gemini-live", false).unwrap();
+    brain.expect("live.start");
+    let e = live_on(&mut brain, &mut c, "openai-realtime:gpt-realtime").unwrap_err();
+    assert!(e.contains("instead of"), "{e}");
+    assert!(!*audio.open.borrow());
+    brain.expect("live.stop");
+    // A Live nobody asked for is turned off again.
+    live_on(&mut brain, &mut c, "gemini-live:x").unwrap();
+    assert!(!*audio.open.borrow());
+    brain.expect("live.stop");
+}
+
+#[test]
+fn the_agent_speaks_only_when_asked_and_stops_when_the_user_talks() {
+    for speak in [false, true] {
+        let (mut c, mut brain, audio) = talking();
+        let voice = media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[1, 0, 2, 0]);
+        brain.0.send_binary(voice.clone()).unwrap();
+        c.pump(T).unwrap();
+        c.start_live("fake:fixture", speak).unwrap();
+        live_on(&mut brain, &mut c, "fake:fixture").unwrap();
+        brain.0.send_binary(voice).unwrap();
+        c.pump(T).unwrap();
+        assert_eq!(audio.played.borrow().len(), speak as usize);
+        brain.say(
+            "live.activity",
+            json!({"who": "agent", "active": false, "interrupted": true}),
+        );
+        c.pump(T).unwrap();
+        assert_eq!(*audio.flushed.borrow(), 1);
+    }
+}
+
+#[test]
+fn esc_twice_a_lost_microphone_and_the_brain_all_close_it() {
+    let (mut c, mut brain, audio) = talking();
+    let start = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+        c.start_live("fake:fixture", false).unwrap();
+        brain.expect("live.start");
+        live_on(brain, c, "fake:fixture").unwrap();
+        assert!(*audio.open.borrow());
+    };
+    start(&mut c, &mut brain);
+    brain.say("live.state", json!({"on": false, "error": "live session closed"}));
+    c.pump(T).unwrap();
+    assert!(!*audio.open.borrow());
+
+    start(&mut c, &mut brain);
+    *audio.fail.borrow_mut() = Some("microphone: unplugged".into());
+    assert_eq!(c.pump(T).unwrap_err(), "microphone: unplugged");
+    assert!(!*audio.open.borrow());
+    brain.expect("live.stop");
+    *audio.fail.borrow_mut() = None;
+
+    start(&mut c, &mut brain);
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
+    c.on_user_event(esc(1.0)).unwrap();
+    assert!(*audio.open.borrow(), "one Esc is not a stop");
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    assert!(!*audio.open.borrow());
+    brain.expect("live.stop");
+    assert_eq!(brain.expect("computer.input.nack")["scope"], "escape");
+    assert!(c.start_live("fake:fixture", false).is_err());
+
+    // Leaving in any other way closes it too.
+    let (mut c, mut brain, audio) = talking();
+    c.start_live("fake:fixture", false).unwrap();
+    live_on(&mut brain, &mut c, "fake:fixture").unwrap();
+    drop(c);
+    assert!(!*audio.open.borrow());
 }
 
 #[test]

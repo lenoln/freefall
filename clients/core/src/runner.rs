@@ -20,6 +20,7 @@ use crate::backend::Backends;
 use crate::consent;
 use crate::disclosure;
 use crate::fakes;
+use crate::live::{Live, Transcript};
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
@@ -37,6 +38,10 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// Talk with this live model (`gemini-live`) instead of one request.
+    pub live: Option<String>,
+    /// Play the live model's voice (Live only).
+    pub speak: bool,
     /// Never draw on the screen (clients with an overlay).
     pub no_draw: bool,
     /// The program that started this run shows the consent and confirmation
@@ -57,9 +62,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         seconds: 30,
         yes: false,
         no_draw: false,
+        live: None,
+        speak: false,
         ask_parent: false,
         any_app: false,
     };
+    let mut seconds = None;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -68,15 +76,32 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--text" => a.text = Some(value()?),
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
-            "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--seconds" => seconds = Some(value()?.parse().map_err(|_| "seconds must be a number")?),
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
             "--no-draw" => a.no_draw = true,
+            "--live" => a.live = Some(value()?),
+            "--speak" => a.speak = true,
             "--ask-parent" => a.ask_parent = true,
             "--any-app" => a.any_app = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
+    }
+    // A conversation is longer than one request.
+    a.seconds = seconds.unwrap_or(if a.live.is_some() { 600 } else { a.seconds });
+    // Named, never left to the brain's default: the user must know who hears.
+    if a.live
+        .as_ref()
+        .is_some_and(|l| l.trim().is_empty() || l.starts_with('-'))
+    {
+        return Err("--live needs the model to talk with, for example --live gemini-live".into());
+    }
+    if a.live.is_some() && a.text.is_some() {
+        return Err("--live is a spoken conversation: leave out --text".into());
+    }
+    if a.speak && a.live.is_none() {
+        return Err("--speak goes with --live".into());
     }
     // TODO(drive): drive stays refused until (1) a consent flow exists and
     // (2) the drive fixes from the #55 review have run on a real Windows
@@ -108,7 +133,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME | --any-app] [--seconds N] [--yes] [--ask-parent] [--no-draw]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME | --any-app] [--seconds N] [--yes] [--ask-parent] [--no-draw] [--live PROVIDER [--speak]]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -297,7 +322,7 @@ pub fn run_with_output(
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
-    let Some(text) = &a.text else {
+    let Some(request) = a.text.as_deref().or(a.live.as_deref()) else {
         output(NO_SCREEN_SENT.into());
         return Ok(());
     };
@@ -306,6 +331,10 @@ pub fn run_with_output(
         // A brain on another machine receives the screen itself.
         let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
         recipients.extend(disclosure::brain_recipient(&a.brain));
+        // A yes to the screen is not a yes to the microphone: its own entry.
+        if let Some(live) = &a.live {
+            recipients.push(live_recipient(live));
+        }
         gate.check(&recipients, &mut output)?;
     }
     let sent = c.capture_once()?;
@@ -317,9 +346,14 @@ pub fn run_with_output(
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
     }
-    c.send_text(text)?;
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let budget = Duration::from_secs(a.seconds);
+    let outcome = if a.live.is_some() {
+        converse(&mut c, request, a.speak, budget, || start.elapsed(), &mut output)
+    } else {
+        c.send_text(request)?;
+        wait_for_task(&mut c, budget, || start.elapsed())
+    };
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -404,6 +438,82 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
         .collect()
 }
 
+/// How the consent step names who hears the microphone.
+fn live_recipient(provider: &str) -> String {
+    let who = disclosure::recipient(provider, &disclosure::env_base_url);
+    let who = who.unwrap_or_else(|| "the brain on this computer".into());
+    format!("{who} (your microphone, for Live)")
+}
+
+/// How long the brain may take to connect to the live model.
+const LIVE_START: Duration = Duration::from_secs(45);
+
+/// A live conversation: the microphone and the screen stream until the user
+/// presses Esc twice or `budget` ends. Both are the user's own end; an error
+/// when Live could not start or was cut off.
+fn converse<T: Transport>(
+    c: &mut Client<T>,
+    provider: &str,
+    speak: bool,
+    budget: Duration,
+    mut elapsed: impl FnMut() -> Duration,
+    output: &mut impl FnMut(String),
+) -> Result<(), String> {
+    c.start_live(provider, speak)?;
+    let mut transcript = Transcript::default();
+    let (mut on, mut last_frame) = (false, elapsed());
+    let outcome = loop {
+        if let Err(e) = c.poll_user() {
+            break Err(e);
+        }
+        if c.stopped() {
+            break Ok(()); // the exit lines say so
+        }
+        let now = elapsed();
+        if now >= budget {
+            output(format!("live: ended after {} s (--seconds)", budget.as_secs()));
+            break Ok(());
+        }
+        if !on && now >= LIVE_START {
+            break Err("the live model did not answer".into());
+        }
+        let event = match c.pump((budget - now).min(Duration::from_millis(100))) {
+            Ok(e) => e,
+            Err(e) => break Err(e),
+        };
+        for s in c.said.drain(..) {
+            output(format!("say: {s}"));
+        }
+        match event {
+            Some(BrainEvent::LiveState(s)) if s.on && !on => {
+                on = true;
+                output(format!(
+                    "live: {} hears your microphone and sees the screen for up to {} s; press Esc twice to stop",
+                    s.provider.as_deref().unwrap_or(provider),
+                    budget.as_secs()
+                ));
+            }
+            Some(BrainEvent::LiveState(s)) if !s.on => {
+                break Err(s.error.unwrap_or_else(|| "the live conversation ended".into()));
+            }
+            Some(BrainEvent::LiveTranscript(t)) => transcript.push(&t).into_iter().for_each(&mut *output),
+            _ => {}
+        }
+        if let Live::On { fps, .. } = *c.live()
+            && (now.saturating_sub(last_frame)).as_secs_f64() >= 1.0 / fps
+        {
+            last_frame = now;
+            if let Err(e) = c.capture_once() {
+                break Err(e);
+            }
+        }
+    };
+    transcript.end().into_iter().for_each(&mut *output);
+    // The microphone closes even when the brain is gone.
+    let stopped = c.stop_live();
+    outcome.and(stopped)
+}
+
 /// Answer the brain until the task ends. `Ok` when it is done or the user
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
@@ -455,6 +565,35 @@ fn wait_for_task<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_names_its_model_and_asks_for_the_microphone_by_name() {
+        let parse = |args: &[&str]| parse_args(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let a = parse(&["--live", "gemini-live", "--speak"]).unwrap();
+        assert_eq!(
+            (a.live.as_deref(), a.speak, a.seconds),
+            (Some("gemini-live"), true, 600)
+        );
+        assert_eq!(parse(&["--seconds", "5", "--live", "gemini-live"]).unwrap().seconds, 5);
+        assert_eq!(parse(&[]).unwrap().seconds, 30);
+        for bad in [
+            &["--live"][..],
+            &["--live", "--speak"],
+            &["--live", "x", "--text", "y"],
+            &["--speak"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(live_recipient("gemini-live"), "Google (your microphone, for Live)");
+        assert_eq!(
+            live_recipient("qwen-realtime:x"),
+            "Alibaba Cloud (your microphone, for Live)"
+        );
+        assert_eq!(
+            live_recipient("fake:x"),
+            "the brain on this computer (your microphone, for Live)"
+        );
+    }
 
     #[test]
     fn log_lines_prefix_each_line_and_count_repeats() {

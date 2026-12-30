@@ -1,6 +1,7 @@
 //! The real Windows backends. Compiled on Windows only; every decision they
 //! make lives in the OS-neutral modules next to this one, tested on any OS.
 
+pub mod audio;
 pub mod ax;
 pub mod capture;
 pub mod input;
@@ -54,6 +55,8 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
+        // Opens nothing by itself: the microphone starts with Live only.
+        audio: Some(Box::new(audio::WinAudio::default())),
         // Without it (no Direct2D, no UI Automation) the client works as
         // before and does not announce drawing.
         overlay: overlay::WinOverlay::new()

@@ -688,3 +688,53 @@ fn the_overlay_finds_the_password_field_under_a_drawing() {
     let none = o.under(area, at, Some(other)).unwrap();
     assert!(none.window.is_none() && none.secure.is_empty());
 }
+
+/// The real microphone and speaker. The CI runner may have neither: then the
+/// error must say so. What it hears is only counted, never kept.
+#[test]
+fn live_audio_opens_records_plays_and_closes() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::backend::Audio;
+    use freefall_client_core::live::CHUNK;
+    win::init().unwrap();
+    let mut a = win::audio::WinAudio::default();
+    assert!(a.heard().unwrap().is_empty(), "nothing is open yet");
+    match a.listen() {
+        Err(e) => {
+            assert!(e.starts_with("microphone: "), "{e}");
+            eprintln!("{e}");
+        }
+        Ok(()) => {
+            // A quiet tone, for a desktop whose speaker feeds its microphone.
+            let tone: Vec<u8> = (0..CHUNK / 2)
+                .flat_map(|n| if n / 30 % 2 == 0 { 2000i16 } else { -2000 }.to_le_bytes())
+                .collect();
+            let (mut chunks, mut loud) = (0, 0);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut speaker = Ok(());
+            while Instant::now() < deadline {
+                if speaker.is_ok() {
+                    speaker = a.play(&tone);
+                }
+                for c in a.heard().unwrap() {
+                    assert_eq!(c.len(), CHUNK);
+                    chunks += 1;
+                    loud += c
+                        .chunks_exact(2)
+                        .any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 1000)
+                        as u32;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            eprintln!("speaker {speaker:?}, {chunks} chunks heard, {loud} with the tone");
+            assert!((25..=60).contains(&chunks), "40 ms each for 2 s, got {chunks}");
+            a.flush();
+        }
+    }
+    let t = Instant::now();
+    a.close();
+    assert!(t.elapsed() < Duration::from_secs(1));
+    assert!(a.heard().unwrap().is_empty());
+}

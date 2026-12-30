@@ -225,6 +225,8 @@ fn xvfb_end_to_end() {
             seconds: 20,
             yes: false,
             no_draw: false,
+            live: None,
+            speak: false,
             ask_parent: false,
             any_app: false,
         };

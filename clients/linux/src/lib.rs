@@ -292,6 +292,8 @@ mod linux {
                         input,
                         probe: Box::new(ProcProbe),
                         overlay: None,
+                        // TODO(live): no microphone backend yet, so no `live` capability.
+                        audio: None,
                         open: Box::new(freefall_client_core::backend::NoOpener),
                     },
                     target,
@@ -327,6 +329,8 @@ mod linux {
                         input,
                         probe: Box::new(ProcProbe),
                         overlay: None,
+                        // TODO(live): no microphone backend yet, so no `live` capability.
+                        audio: None,
                         open: Box::new(freefall_client_core::backend::NoOpener),
                     },
                     target,
