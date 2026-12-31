@@ -358,7 +358,7 @@ internal sealed partial class Freefall
         changing = false;
         ResetView();
         WriteRun("Como posso ajudar?\n\n", heading, Ink);
-        WriteRun("Escreva uma pergunta, marque Analisar tela para descrever o que está aberto ou Executar ações para agir em um aplicativo.", bodyFont, Ink);
+        WriteRun(Welcome.Substring(Welcome.IndexOf("\n\n") + 2), bodyFont, Ink);
         StorageLabel();
         UpdateButtons();
     }
