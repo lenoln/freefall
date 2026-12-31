@@ -1,6 +1,7 @@
 // Real actions: runs the installed client with the real mouse and keyboard, or
 // in the background, and shows its consent and confirmation questions on screen (--ask-parent). The client
-// decides what needs a question. Only the Aprovar button approves.
+// decides what needs a question. Only the Aprovar button
+// approves; in a voice session, a spoken "aprovar" also approves sending a message.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -9,6 +10,7 @@ using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -159,13 +161,74 @@ internal sealed partial class Freefall
         return false;
     }
 
-    static string ActionArguments(ActionTarget target, string question, bool real)
+    static string ActionArguments(ActionTarget target, string question, bool real, string earlier = null)
     {
         // With the real mouse and keyboard every app is within reach already.
         string any = real ? "" : " --any-app";
         return "--mode " + (real ? "drive" : "background") + " --ask-parent --seconds " + ActionSeconds +
             (target.name == null ? any : " --private " + Quote(target.name)) +
-            " --text " + Quote(question);
+            (earlier == null ? "" : " --earlier " + Quote(earlier)) + " --text " + Quote(question);
+    }
+
+    [DataContract]
+    sealed class EarlierTask
+    {
+        [DataMember] public string request, result;
+    }
+
+    static string Clip(string text, int most) { return text.Length <= most ? text : text.Substring(0, most); }
+
+    // Each task runs on its own: what was asked before goes with the next one,
+    // so "deixa mais leve" has something to refer to. Null: nothing before.
+    static string EarlierJson(List<EarlierTask> tasks)
+    {
+        if (tasks.Count == 0) return null;
+        using (var stream = new MemoryStream()) {
+            new DataContractJsonSerializer(typeof(List<EarlierTask>)).WriteObject(stream, tasks);
+            return Encoding.UTF8.GetString(stream.ToArray());
+        }
+    }
+
+    // What a spoken "aprovar" may approve: sending a message, with Enter in a
+    // field named as a message field or with a button named only as a send
+    // button. The whole question must match; anything else waits for a click.
+    static bool SendsMessage(Question question)
+    {
+        if (question.kind != "confirm") return false;
+        var button = Regex.Match(question.text, "^press #\\d+ \\(button \"([^\"]+)\"\\)$");
+        if (button.Success) return Regex.IsMatch(button.Groups[1].Value.Trim(),
+            "^(enviar|enviar (a )?(mensagem|resposta)|send|send (a )?(message|reply))$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        var field = Regex.Match(question.text,
+            "^press (?:return|enter) \\(the focused element is [a-z]+ \"([^\"]+)\", where Return may send\\)$");
+        if (!field.Success) return false;
+        string name = field.Groups[1].Value;
+        return Regex.IsMatch(name, "\\b(mensage(m|ns)|messages?|chat|conversa|responder|resposta|reply)\\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+            !Regex.IsMatch(name, "senha|password|pag|pay|cart|card|compra|buy|pix|apag|exclu|delet|c[oó]digo|code", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    // true: "aprovar" and nothing else. false: a clear no. null: other talk.
+    static bool? SpokenAnswer(string text)
+    {
+        string word = Regex.Replace(text ?? "", @"[\s.,!?…]+", " ").Trim().ToLowerInvariant();
+        if (word == "aprovar") return true;
+        if (word == "negar" || word == "não" || word == "cancelar" || word == "não aprovar") return false;
+        return null;
+    }
+
+    // Listens while a send waits for its answer, one phrase after the other.
+    // Any other speech leaves the question open, and silence still denies.
+    void HearAnswer(ActionPrompt asked)
+    {
+        if (prompt != asked || asked.IsDisposed) return;
+        try {
+            speech.StartDictation(delegate(string text) {}, delegate(string text) {
+                if (prompt != asked || asked.IsDisposed) return;
+                if (speech.Problem != null) { asked.Hint("Microfone indisponível. Use os botões."); return; }
+                bool? yes = SpokenAnswer(text);
+                if (yes == null) { HearAnswer(asked); return; }
+                asked.Answer(yes.Value, false);
+            }, true);
+        } catch (Exception) { asked.Hint("Microfone indisponível. Use os botões."); }
     }
 
     // Shows a message; with a question, true only for "Sim".
@@ -255,7 +318,8 @@ internal sealed partial class Freefall
         string refused = null;
         var original = WindowState;
         using (var p = new Process()) {
-            p.StartInfo = new ProcessStartInfo(client, ActionArguments(target, question, real)) {
+            p.StartInfo = new ProcessStartInfo(client, ActionArguments(target, question, real,
+                voice == null ? null : EarlierJson(voice.Earlier))) {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
@@ -278,7 +342,7 @@ internal sealed partial class Freefall
                         var asked = ReadQuestion(line.Substring(5));
                         // The person authorized the mouse and the keyboard for this run just now.
                         if (asked.kind == "drive") Reply(p, asked, real);
-                        else ShowPrompt(asked, p, delegate(string why) { refused = why; });
+                        else ShowPrompt(asked, p, delegate(string why) { refused = why; }, voice != null && voice.Hears);
                     } else if (line.StartsWith("ask-closed: ", StringComparison.Ordinal)) {
                         ClosePrompt(line.Substring(12));
                     } else output.AppendLine(line);
@@ -357,7 +421,7 @@ internal sealed partial class Freefall
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool SetForegroundWindow(IntPtr window);
 
-    void ShowPrompt(Question question, Process p, Action<string> onRefused)
+    void ShowPrompt(Question question, Process p, Action<string> onRefused, bool hears)
     {
         ClosePrompt(null);
         bool recipients = question.kind == "consent";
@@ -365,15 +429,20 @@ internal sealed partial class Freefall
         // place before the client hears the answer.
         bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
         IntPtr before = windows ? GetForegroundWindow() : IntPtr.Zero;
+        bool spoken = hears && speech != null && SendsMessage(question);
         prompt = new ActionPrompt(question, Font, delegate(bool yes, bool expired) {
+            if (spoken) speech.StopDictation();
             if (!yes) onRefused(recipients ? "Você não aceitou os destinatários. Nada foi enviado."
                 : expired ? "A confirmação expirou, e a ação não foi executada. A tarefa parou aqui."
                 : "Você negou a ação, e ela não foi executada. A tarefa parou aqui.");
             if (before != IntPtr.Zero && yes) SetForegroundWindow(before);
             Reply(p, question, yes);
         });
+        var asked = prompt;
+        if (spoken) asked.Hint("Diga “aprovar” para enviar ou “negar”, ou use os botões.");
         prompt.Show();
         prompt.Activate();
+        if (spoken) HearAnswer(asked);
     }
 
     // The client took the question back, or the run ended. id null: any.
@@ -382,6 +451,7 @@ internal sealed partial class Freefall
         var old = prompt;
         if (old == null || (id != null && old.question.id != id)) return;
         prompt = null;
+        if (old.Listening && speech != null) speech.StopDictation();
         old.Withdraw();
     }
 
@@ -396,6 +466,17 @@ internal sealed partial class Freefall
         readonly Timer clock = new Timer { Interval = 250 };
         readonly Stopwatch watch = Stopwatch.StartNew();
         bool answered;
+        string hint = "";
+
+        // The microphone hears the answer to this question.
+        public bool Listening { get; private set; }
+
+        public void Hint(string text)
+        {
+            hint = text;
+            Listening = text.StartsWith("Diga", StringComparison.Ordinal);
+            Count();
+        }
 
         public ActionPrompt(Question q, Font font, Action<bool, bool> answer)
         {
@@ -421,7 +502,7 @@ internal sealed partial class Freefall
             var what = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
                 BackColor = Color.FromArgb(242, 246, 248), AccessibleName = "Ação", TabStop = false, Text = Plain(q.text) };
             what.SetBounds(20, 64, 460, 104);
-            remaining.SetBounds(20, 178, 460, 24);
+            remaining.SetBounds(20, 170, 460, 40);
             deny.Text = recipients ? "Não enviar" : "Negar";
             deny.SetBounds(20, 212, 224, 40);
             approve.Text = recipients ? "Aceitar e continuar" : "Aprovar";
@@ -454,7 +535,8 @@ internal sealed partial class Freefall
         {
             double left = question.seconds - watch.Elapsed.TotalSeconds;
             if (left <= 0) { Answer(false, true); return; }
-            remaining.Text = "Sem resposta em " + (int)Math.Ceiling(left) + " s, a resposta é não.";
+            remaining.Text = "Sem resposta em " + (int)Math.Ceiling(left) + " s, a resposta é não." +
+                (hint == "" ? "" : Environment.NewLine + hint);
             if (watch.ElapsedMilliseconds >= 700) approve.Enabled = true;
         }
 

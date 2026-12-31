@@ -1,5 +1,6 @@
 // Compile with Freefall.cs and Conversation.cs and /main:Smoke. The test acts as its own fake client.
 using System;
+using System.Collections.Generic;
 using System.Runtime.Serialization.Json;
 using System.IO;
 using System.Text;
@@ -173,6 +174,8 @@ internal sealed partial class Freefall
                 await Task.Delay(1300);
                 if (phase != Phase.Listening) throw new Exception("Next spoken task");
             }
+            if (Earlier.Count != 2 || Earlier[0].request != Smoke.Example || !Earlier[0].result.Contains("Notas apagadas"))
+                throw new Exception("Session memory");
             // Ctrl + Alt + V stops a running task, and the panel comes back.
             mic.recognized("wait");
             Submit();
@@ -293,8 +296,45 @@ internal sealed partial class Freefall
         return reply.Text;
     }
 
+    void CheckSpokenAnswers()
+    {
+        string enter = "press return (the focused element is field \"{0}\", where Return may send)";
+        foreach (string text in new[] { "press #2 (button \"Enviar\")", "press #14 (button \"Send message\")",
+            String.Format(enter, "Escreva sua mensagem"), String.Format(enter, "Message") })
+            if (!SendsMessage(new Question { id = "k", kind = "confirm", text = text, seconds = 9 })) throw new Exception("Send not recognized: " + text);
+        foreach (string text in new[] { "press #2 (button \"Apagar mensagem\")", "press #2 (button \"Enviar pagamento\")", "press #2 (button \"Comprar\")",
+            "press #2 (button \"Enviar\" in dialog \"Pagar R$ 90?\")", "click 10 20", "press return", "press cmd+return (button \"Enviar\")",
+            "press return (the focused element is unknown)", String.Format(enter, "Barra de pesquisa"), String.Format(enter, "Mensagem e senha"),
+            "type \"x\" (button \"Enviar\")", "press #2 (button \"Enviar\") (held: ctrl)" })
+            if (SendsMessage(new Question { id = "k", kind = "confirm", text = text, seconds = 9 })) throw new Exception("Voice could approve: " + text);
+        if (SendsMessage(new Question { id = "k", kind = "consent", text = "press #2 (button \"Enviar\")", seconds = 9 })) throw new Exception("Consent by voice");
+        if (SpokenAnswer("Aprovar.") != true || SpokenAnswer("Não!") != false || SpokenAnswer("não aprovar") != false ||
+            SpokenAnswer("vou aprovar depois") != null || SpokenAnswer("pode enviar") != null || SpokenAnswer("") != null) throw new Exception("Spoken words");
+        var before = speech;
+        var mic = new FakeVoice();
+        speech = mic;
+        foreach (bool yes in new[] { true, false }) {
+            bool? got = null;
+            prompt = new ActionPrompt(new Question { id = "k", kind = "confirm", text = "press #2 (button \"Enviar\")", seconds = 9 }, Font,
+                delegate(bool answer, bool expired) { got = answer; });
+            HearAnswer(prompt);
+            mic.recognized("deixa eu ver");
+            if (got != null || mic.recognized == null || !mic.kept) throw new Exception("Other talk answered the question");
+            mic.recognized(yes ? "Aprovar." : "Negar");
+            if (got != yes) throw new Exception("Spoken answer");
+            prompt = null;
+        }
+        speech = before;
+        var tasks = new List<EarlierTask>();
+        if (EarlierJson(tasks) != null) throw new Exception("Nothing before");
+        tasks.Add(new EarlierTask { request = "Escreva \"oi\"", result = "Tarefa concluída." });
+        if (EarlierJson(tasks) != "[{\"request\":\"Escreva \\\"oi\\\"\",\"result\":\"Tarefa concluída.\"}]") throw new Exception("Earlier tasks: " + EarlierJson(tasks));
+        if (!ActionArguments(new ActionTarget(null, null), "a", true, "[]").Contains(" --earlier \"[]\" --text ")) throw new Exception("Earlier argument");
+    }
+
     async Task CheckActions()
     {
+        CheckSpokenAnswers();
         if (ActionArguments(new ActionTarget(null, null), "a", true) != "--mode drive --ask-parent --seconds 600 --text \"a\"" ||
             ActionArguments(new ActionTarget("notepad", "x"), "a \"b\"", false) !=
                 "--mode background --ask-parent --seconds 600 --private \"notepad\" --text \"a \\\"b\\\"\"" ||

@@ -88,6 +88,17 @@ pub struct InputTextAppend {
     /// not transcribe: handled as speech.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spoken: Option<bool>,
+    /// Earlier requests of the same conversation, oldest first: untrusted
+    /// context for this request only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Vec<EarlierTask>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EarlierTask {
+    pub request: String,
+    pub result: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

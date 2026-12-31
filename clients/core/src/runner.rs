@@ -26,6 +26,7 @@ use crate::fakes;
 use crate::live::{Live, Transcript};
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
+use crate::protocol::brain::EarlierTask;
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
@@ -53,6 +54,8 @@ pub struct Args {
     /// Background on the full screen: the agent opens the app it needs and
     /// acts only on the app it opened last.
     pub any_app: bool,
+    /// Earlier requests of the same conversation, as context for `text`.
+    pub earlier: Vec<EarlierTask>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -69,6 +72,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         speak: false,
         ask_parent: false,
         any_app: false,
+        earlier: Vec::new(),
     };
     let mut seconds = None;
     let mut it = args.iter();
@@ -87,6 +91,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--speak" => a.speak = true,
             "--ask-parent" => a.ask_parent = true,
             "--any-app" => a.any_app = true,
+            "--earlier" => {
+                a.earlier =
+                    serde_json::from_str(&value()?).map_err(|_| "--earlier needs a JSON list of request and result")?
+            }
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -138,7 +146,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME | --any-app] [--seconds N] [--yes] [--ask-parent] [--no-draw] [--live PROVIDER [--speak]]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME | --any-app] [--seconds N] [--yes] [--ask-parent] [--earlier JSON] [--no-draw] [--live PROVIDER [--speak]]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -368,7 +376,7 @@ pub fn run_with_output(
         if a.mode == Mode::Drive {
             c.wait_hands_off()?;
         }
-        c.send_text(request)?;
+        c.send_text_after(request, &a.earlier)?;
         wait_for_task(&mut c, budget, || start.elapsed())
     };
     // Exit: let go of anything the agent still holds (the Drop does it too,
@@ -1051,6 +1059,9 @@ mod tests {
             "--yes is for the recipients"
         );
         assert!(parse_args(&s(&["--mode", "drive", "--ask-parent"])).is_ok());
+        let a = parse_args(&s(&["--earlier", r#"[{"request":"a","result":"b"}]"#])).unwrap();
+        assert_eq!(a.earlier[0].result, "b");
+        assert!(parse_args(&s(&["--earlier", "oops"])).is_err());
         assert!(parse_args(&s(&["--mode", "drive", "--ask-parent", "--private", "notepad"])).is_ok());
         assert!(parse_args(&s(&["--mode", "drive", "--ask-parent", "--any-app"])).is_err());
         assert!(parse_args(&s(&["--mode", "drive", "--ask-parent", "--live", "gemini-live"])).is_err());

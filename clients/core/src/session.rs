@@ -21,7 +21,7 @@ use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
-use crate::protocol::brain::AxFocus;
+use crate::protocol::brain::{AxFocus, EarlierTask};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
@@ -379,7 +379,16 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
-        self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+        self.send_text_after(text, &[])
+    }
+
+    /// [`Client::send_text`] with the earlier requests of the conversation.
+    pub fn send_text_after(&mut self, text: &str, earlier: &[EarlierTask]) -> Result<(), String> {
+        let mut data = json!({ "text": text });
+        if !earlier.is_empty() {
+            data["earlier"] = json!(earlier);
+        }
+        self.send(ev::INPUT_TEXT_APPEND, &data)
     }
 
     /// Ask the brain for a live voice conversation with `provider`. The
@@ -1093,6 +1102,8 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         let o = self.b.overlay.as_mut().ok_or("no overlay")?;
+        // A written answer is also part of the reply the caller prints.
+        let answer = (spec.shape == Shape::Answer && !spec.text.is_empty()).then(|| spec.text.clone());
         let mut item = Item::new(spec, place, display, o.measure());
         item.element = element;
         if lock(&o.store()).paused() {
@@ -1126,6 +1137,7 @@ impl<T: Transport> Client<T> {
             }
         }
         o.wake();
+        self.said.extend(answer);
         Ok(())
     }
 

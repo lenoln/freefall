@@ -86,7 +86,7 @@ internal sealed partial class Freefall
         string one = act.Checked && SelectedTarget() != null ? SelectedTarget().name : null;
         return "Autorizo o Freefall a " + (!act.Checked || RealInput ? "usar o mouse e o teclado" : "agir em segundo plano") +
             " para fazer o que eu disser nesta sessão, compartilhando " +
-            (one == null ? "a tela inteira" : "só as janelas de " + one) + " e o pedido com o modelo.";
+            (one == null ? "a tela inteira" : "só as janelas de " + one) + ", o pedido e até seis pedidos anteriores desta sessão com o modelo.";
     }
 
     sealed partial class VoicePanel : Form
@@ -110,6 +110,7 @@ internal sealed partial class Freefall
         int generation;
         MonitorChoice target;
         bool local, startPending;
+        string asking;
         readonly CheckBox continuous = new CheckBox();
         Func<bool> launchDictation;
         bool read = true;
@@ -122,7 +123,7 @@ internal sealed partial class Freefall
             launchDictation = LaunchWindowsDictation;
             transmit = owner.Chat;
             perform = owner.Act;
-            Text = "Freefall PT 2.9.1   •   Voz";
+            Text = "Freefall PT 2.9.2   •   Voz";
             Font = owner.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -223,6 +224,12 @@ internal sealed partial class Freefall
         // The person stopped the last task: the microphone waits for them.
         public bool Halted;
 
+        // This session's tasks and how they ended, for the next one. Only here.
+        public readonly System.Collections.Generic.List<EarlierTask> Earlier = new System.Collections.Generic.List<EarlierTask>();
+
+        // The local microphone can take a spoken answer.
+        public bool Hears { get { return local && host.LocalVoiceReady; } }
+
         void ExplainSession()
         {
             agree.Checked = false;
@@ -245,7 +252,9 @@ internal sealed partial class Freefall
                 (KeepsListening ? "" : continuous.Checked ? (input.SelectedIndex == 0 ?
                     " O Freefall acionará Win + H no campo em foco ao iniciar e após a leitura." :
                     " O microfone será reativado automaticamente após cada leitura.") : "") +
-                (Acting ? " Ações arriscadas pedem confirmação na tela. Para parar, aperte Esc duas vezes." : "") +
+                (Acting ? (input.SelectedIndex == 1 && host.LocalVoiceReady ?
+                    " Ações arriscadas pedem um clique; enviar mensagem também aceita “aprovar” falado. Para parar" :
+                    " Ações arriscadas pedem confirmação na tela. Para parar") + ", aperte Esc duas vezes." : "") +
                 " As respostas serão lidas em voz alta. Pode haver cobrança." +
                 (host.save.Checked ? " O histórico local guarda o texto." : " Conversa temporária.");
         }
@@ -442,6 +451,7 @@ internal sealed partial class Freefall
                 // Out of the way of the pointer and of the shared screen.
                 status.Text = "Executando…";
                 Hide();
+                asking = text;
                 try { await perform(text, this); }
                 finally { Back(); }
                 if (phase == Phase.Sending) Ready("Nada foi executado. Tente de novo.");
@@ -494,6 +504,10 @@ internal sealed partial class Freefall
         public void Result(string answer, bool ok)
         {
             if (phase != Phase.Sending) return;
+            if (Acting) {
+                Earlier.Add(new EarlierTask { request = Clip(asking ?? "", 1000), result = Clip(answer, 1000) });
+                if (Earlier.Count > 6) Earlier.RemoveAt(0);
+            }
             Back();
             words.Text = answer;
             // Eyes are on the other window: what stopped an action is read too,

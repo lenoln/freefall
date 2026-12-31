@@ -143,7 +143,9 @@ _WINDOWS_OPEN_LINES = """- To open an app or a folder, or to switch to an app, w
 - On this computer ctrl is the shortcut key."""
 # Drive on Windows: the real keyboard reaches Start, for what `open` does not find.
 _WINDOWS_DRIVE_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Downloads"): it comes to the front, ready for keys. Only when open does not find it, press win, type its name and press return.
-- On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut."""
+- On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut.
+- The user may be talking with you. To give an opinion, a suggestion or what the screen says, write it in full with say "...", which is read aloud, not answer; then done.
+- When the user asks you to write or change a message, type it and stop: do not send it. Send only when the user says to send it, with press return in the message field when that sends it."""
 WINDOWS_OPEN_COMMAND = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Notepad")\n'

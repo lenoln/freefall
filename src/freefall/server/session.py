@@ -53,6 +53,7 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # app-server). HTTP providers already reuse one pooled connection.
 WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
+MAX_EARLIER_CHARS = 1000  # of one request or result a client sends as context
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
 
@@ -110,6 +111,21 @@ def history_hint(history):
         + "\n"
         + HISTORY_END
     )
+
+
+def earlier_rows(rows):
+    """`input.text.append.earlier`: what a client that opens one session per
+    request (Freefall PT) keeps of its conversation, as `history_hint` rows."""
+    if not isinstance(rows, list) or len(rows) > TASK_HISTORY:
+        raise ValueError("invalid earlier tasks")
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"request", "result"}:
+            raise ValueError("invalid earlier tasks")
+        if not all(isinstance(v, str) and len(v) <= MAX_EARLIER_CHARS for v in row.values()):
+            raise ValueError("invalid earlier tasks")
+        out.append((row["request"], row["result"], True))
+    return out
 
 
 def insert_text(text):
@@ -372,6 +388,7 @@ class Session:
         # text), dropped when it is cleared, when the mode changes and after
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
+        self.client_history = []  # the same rows sent by the client, for one request only
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.planning = None  # the Brain of the running task, for draw.event feedback
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
@@ -803,6 +820,9 @@ class Session:
                     required and (replay or spoken or not routines.match(self.routines, d["text"], exact=True))
                 ):
                     raise ValueError("unknown routine")
+                earlier = earlier_rows(d.get("earlier", []))
+                if not self.turn_busy():  # a running task keeps its own
+                    self.client_history = earlier
                 if spoken:
                     # The app's on-device transcript of the push to talk this
                     # brain could not transcribe (`speech_fallback`): handled
@@ -1051,7 +1071,7 @@ class Session:
             hint = memory_hint(self.memory)
             b.hints.append(hint)
             b.private_hints.append(hint)  # in the prompt, never in the run log
-        if planning and not guide and (earlier := self.history):
+        if planning and not guide and (earlier := self.history or self.client_history):
             hint = history_hint(earlier)
             b.hints.append(hint)
             b.private_hints.append(hint)  # like the memory: in the prompt, never in the run log

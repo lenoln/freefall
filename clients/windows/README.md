@@ -339,6 +339,16 @@ Fale um pedido, e o Freefall usa o mouse e o teclado para fazer.
    Logo depois a janela some, o Freefall age na tela, volta, lê o resultado em
    voz alta e espera o próximo pedido.
 
+Na mesma sessão, cada pedido leva até seis anteriores e seus resultados ao
+modelo, então dá para continuar: "sugira uma resposta", "digite, mas não
+envie", "deixa mais leve", "pode enviar". Essa lista some ao encerrar a sessão.
+
+Com a voz local, a janela que confirma o envio de uma mensagem também aceita
+**“aprovar”** ou **“negar”** falados. Outra voz perto do microfone também conta.
+Isso vale só para a tecla Enter em um campo identificado como de mensagem e
+para um botão chamado Enviar. Se o programa não informa esse nome, ou para
+apagar, comprar e tudo o mais, é preciso clicar.
+
 **Para parar, aperte Esc duas vezes.** Ctrl + Alt + V também para. O microfone
 então fica desligado até você apertar Ctrl + Alt + V de novo. Se você usar
 o mouse ou o teclado enquanto ele executa um comando, a tarefa para e o controle
