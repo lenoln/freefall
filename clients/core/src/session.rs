@@ -21,6 +21,7 @@ use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::protocol::brain::AxFocus;
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
@@ -113,6 +114,12 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// The longest a confirmation stays open; no answer by then is a no. Under
 /// the brain's own minute, so the answer always reaches it in time.
 const CONFIRM_WAIT_S: f64 = 45.0;
+/// After a yes in drive mode: the hand that clicked it is still on the mouse,
+/// and its next movement would read as a takeover. The action waits until
+/// the user has been still this long,
+const HANDS_OFF: Duration = Duration::from_millis(500);
+/// and no longer than this.
+const HANDS_OFF_MAX: Duration = Duration::from_secs(3);
 /// How often an open confirmation is polled.
 const CONFIRM_POLL: Duration = Duration::from_millis(50);
 
@@ -191,11 +198,20 @@ pub struct Client<T: Transport> {
     confirmer: Option<Box<dyn Confirmer>>,
     /// The confirmation on screen, and when no answer becomes a no.
     asked: Option<(String, Instant)>,
+    /// A confirmation the user approved in drive mode, and when: the brain
+    /// hears it once their hands are off (`HANDS_OFF`).
+    approved: Option<(String, Instant)>,
+    /// The user's last input the monitor saw.
+    last_user: Option<Instant>,
+    /// The user's own input interrupted the agent (drive mode).
+    pub taken_over: bool,
     /// The app `open` opened last in a full-screen background session: the
     /// only one input goes to. A Private session has its own binding.
     acting: Option<TargetBinding>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
+    /// The last command that ran, for `client.state`.
+    last_cmd: Option<String>,
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
@@ -229,8 +245,12 @@ impl<T: Transport> Client<T> {
             monitor: None,
             confirmer: None,
             asked: None,
+            approved: None,
+            last_user: None,
+            taken_over: false,
             acting: None,
             log: Vec::new(),
+            last_cmd: None,
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
@@ -269,7 +289,9 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
-        } else if self.cfg.mode == Mode::Background {
+        } else if self.cfg.mode == Mode::Background
+            || (self.cfg.mode == Mode::Drive && self.cfg.platform.as_deref() == Some("windows"))
+        {
             // `open "Name"` runs here: without this the planner presses the
             // Windows key, which this mode refuses.
             capabilities.push(CAPABILITIES[2].to_string());
@@ -590,7 +612,7 @@ impl<T: Transport> Client<T> {
             Live::On { .. } => timeout.min(Duration::from_millis(live::CHUNK_MS)),
             _ => timeout,
         };
-        let timeout = if self.asked.is_some() {
+        let timeout = if self.asked.is_some() || self.approved.is_some() {
             timeout.min(CONFIRM_POLL)
         } else {
             timeout
@@ -623,6 +645,7 @@ impl<T: Transport> Client<T> {
                     self.wake = None;
                     self.release_input();
                     self.withdraw_confirm();
+                    self.approved = None;
                 }
                 self.labels.push(l.label.clone());
             }
@@ -708,6 +731,13 @@ impl<T: Transport> Client<T> {
 
     /// The user's answer to the open confirmation, or no once its time is up.
     fn poll_confirm(&mut self) -> Result<(), String> {
+        if let Some((_, since)) = &self.approved {
+            return if self.hands_off() || since.elapsed() >= HANDS_OFF_MAX {
+                self.answer_confirm(true)
+            } else {
+                Ok(())
+            };
+        }
         let Some((id, deadline)) = &self.asked else {
             return Ok(());
         };
@@ -715,14 +745,36 @@ impl<T: Transport> Client<T> {
             return self.answer_confirm(false);
         }
         match self.confirmer.as_mut().and_then(|ui| ui.poll(id)) {
+            Some(true) if self.cfg.mode == Mode::Drive => {
+                self.approved = self.withdraw_confirm().map(|id| (id, Instant::now()));
+                Ok(())
+            }
             Some(approved) => self.answer_confirm(approved),
             None => Ok(()),
         }
     }
 
+    /// The user has not touched the mouse or the keyboard for a moment.
+    fn hands_off(&self) -> bool {
+        self.last_user.is_none_or(|t| t.elapsed() >= HANDS_OFF)
+    }
+
+    /// Drive mode, before the task starts: wait until the user's hands are
+    /// off the mouse and the keyboard, `HANDS_OFF_MAX` at most.
+    pub fn wait_hands_off(&mut self) -> Result<(), String> {
+        let start = Instant::now();
+        self.poll_user()?;
+        while !self.stopped && !self.hands_off() && start.elapsed() < HANDS_OFF_MAX {
+            std::thread::sleep(CONFIRM_POLL);
+            self.poll_user()?;
+        }
+        Ok(())
+    }
+
     /// Answer the open confirmation, if any.
     fn answer_confirm(&mut self, approved: bool) -> Result<(), String> {
-        let Some(confirm_id) = self.withdraw_confirm() else {
+        let waiting = self.approved.take().map(|(id, _)| id);
+        let Some(confirm_id) = self.withdraw_confirm().or(waiting) else {
             return Ok(());
         };
         let approved = approved && !self.stopped;
@@ -758,6 +810,7 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            self.last_cmd = Some(c.cmd_id.clone());
             self.finished.push(result);
             self.queue.pop_front();
         }
@@ -919,7 +972,8 @@ impl<T: Transport> Client<T> {
     /// that app (`Notepad` is `notepad.exe`), which is running already: no
     /// second instance starts, as it would not be the bound one. A full-screen
     /// session opens apps, folders and links, and its input then goes to the
-    /// app opened last, as on macOS. Dry-run only plans it.
+    /// app opened last, as on macOS. In drive mode the app comes to the front,
+    /// where the keys go. Dry-run only plans it.
     fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
@@ -937,15 +991,19 @@ impl<T: Transport> Client<T> {
                 .windows()
                 .iter()
                 .any(|w| w.owner == target && w.on_screen);
-            return if visible {
-                Ok(json!({ "via": "workspace", "open": OpenKind::App.as_str() }))
-            } else {
-                Err("open_failed: the shared app has no visible window".into())
-            };
+            if !visible {
+                return Err("open_failed: the shared app has no visible window".into());
+            }
+            if self.cfg.mode == Mode::Drive {
+                self.b.open.bring_to_front(target)?;
+            }
+            return Ok(json!({ "via": "workspace", "open": OpenKind::App.as_str() }));
         }
         let found = self.b.open.resolve(name)?;
-        let app = self.b.open.open(&found)?;
-        if found.kind != OpenKind::Folder {
+        let drive = self.cfg.mode == Mode::Drive;
+        let app = self.b.open.open(&found, drive)?;
+        // Drive input goes to what is in front, whichever app that is.
+        if !drive && found.kind != OpenKind::Folder {
             // Never the app used before: the next keys are not for it.
             self.acting = app;
         }
@@ -1197,6 +1255,9 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        if e.tag != safety::EVENT_TAG {
+            self.last_user = Some(Instant::now());
+        }
         if e.kind == (UserEventKind::KeyDown { escape: true })
             && e.tag != safety::EVENT_TAG
             && let Some(o) = &self.b.overlay
@@ -1211,7 +1272,10 @@ impl<T: Transport> Client<T> {
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
-            Decision::Interrupt => NackScope::UserInput,
+            Decision::Interrupt => {
+                self.taken_over = true;
+                NackScope::UserInput
+            }
             Decision::KillAll => {
                 self.stopped = true;
                 // The microphone closes even if the brain cannot be told.
@@ -1254,6 +1318,33 @@ impl<T: Transport> Client<T> {
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus: None,
+        };
+        self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// Drive mode: tell the brain what has the keyboard, so its safety gate
+    /// knows whether a Space or a Return lands in a text field or on a
+    /// button. In a Private session only the bound app's element is named.
+    /// Not while commands wait: they would make the report old.
+    pub fn report_focus(&mut self) -> Result<(), String> {
+        if self.cfg.mode != Mode::Drive || self.stopped || self.session.is_none() || !self.queue.is_empty() {
+            return Ok(());
+        }
+        let binding = self.binding();
+        let focus = self.b.ax.focus().filter(|f| binding.is_none_or(|b| b == f.app));
+        let (x, y) = self.b.input.pointer().unwrap_or_default();
+        let state = ClientState {
+            held: self.b.input.held(),
+            frontmost_app: privacy::frontmost_for_wire(focus.as_ref().map(|f| f.app), &self.cfg.scope),
+            pointer: Point { x, y },
+            drive_consent: Some(self.cfg.drive_consent),
+            ax_focus: focus.map(|f| AxFocus {
+                role: f.role,
+                title: f.title,
+                context: (!f.context.is_empty()).then_some(f.context),
+                after_cmd: self.last_cmd.clone(),
+            }),
         };
         self.send(ev::CLIENT_STATE, &state)
     }

@@ -503,9 +503,13 @@ fn asked_run(
     let file = repo().join(".scratch").join(format!("core-{name}.txt"));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, script).unwrap();
-    let b = brain_with(None, Some(&file))?;
-    let mut line = vec!["--fake", "--mode", "background", "--seconds", "20", "--brain", &b.url];
-    line.extend(["--text", text]);
+    // Drive mode is only for the client that started the brain.
+    let token = args.contains(&"drive").then(|| "d".repeat(64));
+    let b = brain_with(token.as_deref(), Some(&file))?;
+    let mut line = vec!["--fake", "--seconds", "20", "--brain", &b.url, "--text", text];
+    if !args.contains(&"--mode") {
+        line.extend(["--mode", "background"]);
+    }
     line.extend(args);
     let a = parse_args(&line.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
 
@@ -534,6 +538,7 @@ fn asked_run(
     );
     let hooks = RunHooks {
         confirm: Some(Box::new(parent)),
+        owner_token: token,
         ..RunHooks::fake()
     };
     let lines = out.clone();
@@ -561,6 +566,22 @@ fn a_risky_press_runs_only_after_the_user_approves_it() {
     let (out, h) = asked_run("deny", script, "tidy up my notes", &private, "no").unwrap();
     assert!(out.iter().any(|l| l.starts_with("ask: ")), "{out:?}");
     assert!(h.acted.borrow().is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_drive_run_opens_an_app_in_front_and_types_with_the_real_keyboard() {
+    // Instant commands, as above: the scripted model never acts in drive mode.
+    let drive = ["--mode", "drive", "--ask-parent"];
+    let Some((out, h)) = asked_run("drive-open", "", "open Notepad", &drive, "no") else {
+        return;
+    };
+    assert_eq!(*h.fronted.borrow(), ["Notepad"], "{out:?}");
+    assert_eq!(out.last().unwrap(), "result: Ok(())", "{out:?}");
+    let (out, h) = asked_run("drive-type", "", "type kites", &drive, "yes").unwrap();
+    assert_eq!(out.last().unwrap(), "result: Ok(())", "{out:?}");
+    let posted = h.posted.borrow();
+    assert!(!posted.is_empty(), "{out:?}");
+    assert!(posted.iter().all(|(m, _)| *m == Mode::Drive));
 }
 
 #[test]

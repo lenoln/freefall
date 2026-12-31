@@ -212,6 +212,8 @@ class BrainConfig:
     app_client: bool = False
     # A client off macOS that runs `open "Name"` too (capability `open`).
     can_open: bool = False
+    # Drive: the client uses the real pointer and keyboard.
+    drive: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -1796,6 +1798,7 @@ class Brain:
             language=self.cfg.language,
             app_client=self.cfg.app_client,
             can_open=self.cfg.can_open,
+            drive=self.cfg.drive,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )

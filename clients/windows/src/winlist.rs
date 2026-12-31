@@ -278,6 +278,12 @@ const TERMINAL: &str = "WindowsTerminal";
 /// Freefall PT, the window that shows this client's confirmations.
 const CONFIRMING_APP: &str = "Freefall-PT";
 
+/// The image is Freefall PT's: drive mode never clicks or types there, where
+/// the user approves what the agent does.
+pub fn is_confirming_app(image: &str) -> bool {
+    exe_matches(image, CONFIRMING_APP)
+}
+
 /// Executables (file stem) no session ever acts in.
 pub fn never_bound(stem: &str) -> bool {
     refusal(stem).is_some()
@@ -608,6 +614,12 @@ mod tests {
         assert_eq!(calculator.pid, 43);
         let shared: Vec<isize> = paint_order(&list, calculator).iter().map(|(h, _)| *h).collect();
         assert_eq!(shared, vec![2]);
+    }
+
+    #[test]
+    fn freefall_pt_is_told_by_its_file_name() {
+        assert!(is_confirming_app(r"C:\Users\ana\Downloads\freefall-pt.EXE"));
+        assert!(!is_confirming_app(r"C:\Windows\System32\notepad.exe"));
     }
 
     #[test]

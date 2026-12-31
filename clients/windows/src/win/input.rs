@@ -46,6 +46,12 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
 }
 
+/// The window belongs to the program that shows the user the agent's
+/// questions.
+fn shows_questions(h: HWND) -> bool {
+    probe::shows_questions(probe::pid_of(h))
+}
+
 /// The target's control that takes keys: the thread's focus window; when
 /// that is null (the app is in the background, so Windows reports no
 /// focus), the caret's window, then the thread's active window, then the
@@ -216,33 +222,36 @@ impl WinInput {
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
-        if let Some(target) = target {
+        let mut cursor = POINT::default();
+        // SAFETY: plain reads; results are checked before use.
+        let (cursor, front) = unsafe {
+            let _ = GetCursorPos(&mut cursor);
+            ((cursor.x as f64, cursor.y as f64), GetForegroundWindow())
+        };
+        let window_at = |x: f64, y: f64| {
+            // SAFETY: a plain query; the window is checked before anything is sent.
+            unsafe {
+                WindowFromPoint(POINT {
+                    x: x.floor() as i32,
+                    y: y.floor() as i32,
+                })
+            }
+        };
+        match target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
-            let mut cursor = POINT::default();
-            // SAFETY: plain reads; results are checked before use.
-            let (cursor, front) = unsafe {
-                let _ = GetCursorPos(&mut cursor);
-                (cursor, GetForegroundWindow())
-            };
-            let on_target = |x: f64, y: f64| {
-                // SAFETY: a plain query; the window is checked against the target.
-                owned_by(
-                    unsafe {
-                        WindowFromPoint(POINT {
-                            x: x.floor() as i32,
-                            y: y.floor() as i32,
-                        })
-                    },
-                    target,
-                )
-            };
-            keys::require_on_target(
+            Some(target) => keys::require_on_target(
                 events,
-                (cursor.x as f64, cursor.y as f64),
-                &on_target,
+                cursor,
+                &|x, y| owned_by(window_at(x, y), target),
                 owned_by(front, target),
-            )?;
+            )?,
+            None => keys::require_off_questions(
+                events,
+                cursor,
+                &|x, y| shows_questions(window_at(x, y)),
+                shows_questions(front),
+            )?,
         }
         let (screen, front_layout) = screen_and_layout();
         let layout = self.held_layout.for_batch(front_layout);
@@ -255,7 +264,10 @@ impl WinInput {
             |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
         // SAFETY: a plain read.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        let on_target = |w: isize| match target {
+            Some(t) => owned_by(probe::hwnd(w), t),
+            None => !shows_questions(probe::hwnd(w)),
+        };
         let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
         let driven = keys::drive(
             events,
@@ -295,6 +307,13 @@ impl Input for WinInput {
 
     fn held(&self) -> Vec<String> {
         self.held.names()
+    }
+
+    fn pointer(&self) -> Option<(f64, f64)> {
+        let mut p = Default::default();
+        // SAFETY: a valid out pointer.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        Some((p.x as f64, p.y as f64))
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {

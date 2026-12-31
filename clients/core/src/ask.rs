@@ -26,9 +26,10 @@ pub const CONSENT_WAIT: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Question {
     pub id: String,
-    /// `consent` (who receives the screen) or `confirm` (one risky action).
+    /// `drive` (the real mouse and keyboard, for this run), `consent` (who
+    /// receives the screen) or `confirm` (one risky action).
     pub kind: &'static str,
-    /// consent: the recipients. confirm: the action, in the brain's words.
+    /// drive: where. consent: the recipients. confirm: the action, in the brain's words.
     pub text: String,
     pub seconds: u64,
 }

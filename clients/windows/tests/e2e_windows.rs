@@ -29,6 +29,8 @@ use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, win};
 
+/// What the client gets from the launcher that started the brain.
+const OWNER: &str = "e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0e2e0";
 const SECRET: &str = "fixture-secret-7f3a";
 
 fn enabled() -> bool {
@@ -82,6 +84,7 @@ fn brain(script: &PathBuf) -> (Proc, String) {
         .arg(&data)
         .current_dir(&root)
         .env("FREEFALL_FAKE_SCRIPT_FILE", script)
+        .env("FREEFALL_OWNER_TOKEN", OWNER)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY")
@@ -229,6 +232,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
         name: "freefall-fixture".into(),
     };
     assert_eq!(cfg.platform.as_deref(), Some("windows"));
+    cfg.owner_token = Some(OWNER.into());
     let t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
     let mut c = Client::new(cfg, t, b);
     c.start(Duration::from_secs(10)).unwrap();
@@ -337,18 +341,18 @@ fn run_like_the_gui(brain: &str, args: &[&str], answer: &str) -> (bool, Vec<Stri
     // No consent from an earlier run, and none left behind.
     let home = repo().join(".scratch").join(format!("gui-home-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
+    let mode = if args.contains(&"--mode") {
+        &[][..]
+    } else {
+        &["--mode", "background"]
+    };
     let mut child = Command::new(env!("CARGO_BIN_EXE_freefall-windows"))
-        .args([
-            "--mode",
-            "background",
-            "--ask-parent",
-            "--seconds",
-            "40",
-            "--brain",
-            brain,
-        ])
+        .args(["--ask-parent", "--seconds", "40", "--brain", brain])
+        .args(mode)
         .args(args)
         .env("USERPROFILE", &home)
+        .env("FREEFALL_OWNER_TOKEN", OWNER)
+        .env("FREEFALL_OWNER_BRAIN", brain)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -371,7 +375,7 @@ fn run_like_the_gui(brain: &str, args: &[&str], answer: &str) -> (bool, Vec<Stri
                 .nth(1)
                 .and_then(|r| r.split('"').next())
                 .unwrap();
-            let say = if line.contains("\"kind\":\"consent\"") {
+            let say = if !line.contains("\"kind\":\"confirm\"") {
                 "yes"
             } else {
                 answer
@@ -531,8 +535,123 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     assert!(decisions.contains(&Decision::KillAll), "{decisions:?}");
 }
 
-/// Drive mode is not reachable from the binary yet (runner.rs refuses it);
-/// this drives the real input backend directly on the runner's desktop.
+/// The app in front, by process.
+fn front_pid() -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: a plain read.
+    win::probe::owner_of(unsafe { GetForegroundWindow() }).0
+}
+
+/// The client as Freefall PT starts it for "Mouse e teclado": the app the
+/// task names comes to the front, where the real keyboard types.
+#[test]
+fn drive_opens_an_app_in_front_of_the_others() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    assert!(win::find_target("notepad").is_err(), "Notepad is not open yet");
+    let _fx = fixture();
+    let script = repo().join(".scratch").join("windows-e2e-drive.txt");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "done \"unused\"\n").unwrap();
+    let (_brain, url) = brain(&script);
+    let run = |text: &str| run_like_the_gui(&url, &["--mode", "drive", "--text", text], "no");
+    let (ok, out) = run("open Notepad");
+    let opened = win::find_target("notepad");
+    let front = front_pid();
+    if let Ok(t) = &opened {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/PID", &t.pid.to_string()])
+            .status();
+    }
+    assert!(ok, "{out:?}");
+    assert!(out.iter().any(|l| l.contains("\"kind\":\"drive\"")), "{out:?}");
+    assert_eq!(opened.map(|t| t.pid), Ok(front), "{out:?}");
+}
+
+/// A whole drive task on the real desktop, full screen, with this test in
+/// the brain's place: the real pointer clicks the Name field, the real
+/// keyboard types Portuguese text, and a click presses the button.
+#[test]
+fn drive_clicks_and_types_with_the_real_pointer_and_keyboard() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::protocol::{encode, ev};
+    use freefall_client_core::transport::{Incoming, Transport, mem_pair};
+    use serde_json::{Value, json};
+    win::init().unwrap();
+    let fx = fixture();
+    let monitor = win::monitor::Monitor::start().unwrap();
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let (client_end, mut brain) = mem_pair();
+    let created = json!({"session": "s_1", "brain": "test"});
+    brain
+        .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+        .unwrap();
+    let mut c = Client::new(cfg, client_end, win::backends(None, false).unwrap());
+    c.set_user_monitor(Box::new(move || monitor.drain()));
+    c.start(Duration::from_secs(5)).unwrap();
+    assert!(c.capture_once().unwrap(), "{:?}", c.log);
+    let mut scale = None;
+    while let Ok(Some(m)) = brain.recv(Duration::from_millis(100)) {
+        if let Incoming::Text(t) = m {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            scale = scale.or(v["data"]["scale"].as_f64());
+        }
+    }
+    let scale = scale.expect("the frame's scale");
+    // Points in the fixture's window, which sits at 120,120, in frame pixels.
+    let at = |x: f64, y: f64| format!("{} {}", ((120.0 + x) * scale) as i64, ((120.0 + y) * scale) as i64);
+    let lines = [
+        format!("click {}", at(250.0, 26.0)),
+        "type \"olá, São João\"".into(),
+        format!("click {}", at(170.0, 128.0)),
+    ];
+    let cmds: Vec<Value> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| json!({"cmd_id": format!("c{i}"), "line": l, "frame_seq": 1, "mode": "drive"}))
+        .collect();
+    brain
+        .send_text(encode(ev::COMMANDS, Some("s_1"), 1.0, 2, &json!({"cmds": cmds[..2]})))
+        .unwrap();
+    c.pump(Duration::from_secs(5)).unwrap();
+    // What has the keyboard, for the brain's safety gate: named, no value.
+    let mut focus = Value::Null;
+    wait_for("the focused field", || {
+        c.report_focus().unwrap();
+        while let Ok(Some(m)) = brain.recv(Duration::from_millis(50)) {
+            if let Incoming::Text(t) = m {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == json!(ev::CLIENT_STATE) {
+                    focus = v["data"]["ax_focus"].clone();
+                }
+            }
+        }
+        focus["role"] == json!("field")
+    });
+    assert_eq!(focus["after_cmd"], json!("c1"));
+    assert!(!focus.to_string().contains("João"), "{focus}");
+    brain
+        .send_text(encode(ev::COMMANDS, Some("s_1"), 2.0, 3, &json!({"cmds": cmds[2..]})))
+        .unwrap();
+    c.pump(Duration::from_secs(5)).unwrap();
+    assert!(
+        c.results.len() == 3 && c.results.iter().all(|r| r.ok),
+        "{:?}",
+        c.results
+    );
+    assert!(!c.taken_over, "its own input is no takeover");
+    let pressed = fx.out.recv_timeout(Duration::from_secs(5)).expect("no press");
+    assert_eq!(pressed, "pressed name=olá, São João");
+    assert_eq!(front_pid(), fx.pid, "the click brought it to the front");
+}
+
+/// Holds, releases and Private mode, straight on the input backend.
 #[test]
 fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     if !enabled() {

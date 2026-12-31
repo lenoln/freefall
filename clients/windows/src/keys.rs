@@ -361,6 +361,19 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// Full-screen drive has no bound app, but the program that shows the user
+/// the agent's questions stays out of its reach, or it could approve its
+/// own risky actions: no point on it, no key while it is in front.
+pub fn require_off_questions(
+    events: &[PlannedEvent],
+    cursor: (f64, f64),
+    on_questions: &dyn Fn(f64, f64) -> bool,
+    questions_in_front: bool,
+) -> Result<(), String> {
+    require_on_target(events, cursor, &|x, y| !on_questions(x, y), !questions_in_front)
+        .map_err(|_| "off_target_window: Freefall never acts in the window where you approve its actions".into())
+}
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
@@ -1363,6 +1376,27 @@ mod tests {
             .is_err()
         );
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn full_screen_drive_stays_off_the_window_that_approves_its_actions() {
+        // The questions are shown at x 500 and up.
+        let on = |x: f64, _: f64| x >= 500.0;
+        let click = |x: f64| {
+            [
+                PlannedEvent::MouseMove { x, y: 1.0 },
+                PlannedEvent::MouseDown { button: Button::Left },
+            ]
+        };
+        let refused = |r: Result<(), String>| r.unwrap_err().contains("where you approve");
+        assert!(require_off_questions(&click(100.0), (900.0, 0.0), &on, true).is_ok());
+        assert!(refused(require_off_questions(&click(600.0), (100.0, 0.0), &on, false)));
+        // A press where the pointer already is, and Return for its button.
+        let press = [PlannedEvent::MouseDown { button: Button::Left }];
+        assert!(refused(require_off_questions(&press, (600.0, 0.0), &on, false)));
+        let enter = [PlannedEvent::KeyDown { key: "return".into() }];
+        assert!(refused(require_off_questions(&enter, (100.0, 0.0), &on, true)));
+        assert!(require_off_questions(&enter, (600.0, 0.0), &on, false).is_ok());
     }
 
     #[test]

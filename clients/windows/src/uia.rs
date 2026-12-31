@@ -183,6 +183,30 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
     }
 }
 
+/// Ancestors read above the focused element for its name and its dialog.
+pub const FOCUS_DEPTH: usize = 12;
+
+/// Names in a focus report are cut here, as on macOS.
+const FOCUS_NAME_LIMIT: usize = 200;
+
+/// The focused element as the brain's safety gate hears of it: role, name
+/// (else the nearest named ancestor's inside its window) and the position
+/// in `chain` of the dialog around it. `chain` is the element, then its
+/// ancestors, nearest first. None for a password field or anything in one.
+pub fn focus_of(chain: &[UiaElement]) -> Option<(&'static str, String, Option<usize>)> {
+    let el = chain.first()?;
+    if chain.iter().any(|e| e.is_password) {
+        return None;
+    }
+    let own = |e: &UiaElement| non_empty(&e.name).or_else(|| non_empty(&e.help_text));
+    let title = own(el).or_else(|| {
+        let mut around = chain[1..].iter().take_while(|e| e.control_type != control::WINDOW);
+        around.find_map(own)
+    });
+    let title = title.unwrap_or_default().chars().take(FOCUS_NAME_LIMIT).collect();
+    Some((role(el.control_type), title, chain.iter().position(is_dialog)))
+}
+
 /// A BoundingRectangle (`[left, top, width, height]` in screen pixels) to
 /// pixels of the frame that shows `region` (global points; on Windows the
 /// client is per-monitor DPI aware, so points are physical pixels) at `frame`.
@@ -313,6 +337,47 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 mod tests {
     use super::*;
     use freefall_client_core::privacy::element_table;
+
+    #[test]
+    fn the_focused_element_is_named_with_the_dialog_around_it_and_never_a_password_field() {
+        let e = |control_type, name: &str| UiaElement {
+            control_type,
+            name: name.into(),
+            ..Default::default()
+        };
+        let window = e(control::WINDOW, "notes.txt - Notepad");
+        assert_eq!(
+            focus_of(&[e(control::DOCUMENT, "Text editor"), window.clone()]),
+            Some(("document", "Text editor".into(), None))
+        );
+        // No name of its own: the nearest named ancestor, never the window.
+        assert_eq!(
+            focus_of(&[e(control::EDIT, ""), e(0, "Search"), window.clone()])
+                .unwrap()
+                .1,
+            "Search"
+        );
+        let desktop = e(0, "Desktop 1");
+        assert_eq!(
+            focus_of(&[e(control::EDIT, " "), window.clone(), desktop]).unwrap().1,
+            ""
+        );
+        let modal = UiaElement {
+            is_modal: true,
+            ..e(control::WINDOW, "Delete file")
+        };
+        assert_eq!(
+            focus_of(&[e(control::BUTTON, "Yes"), modal, window]).unwrap(),
+            ("button", "Yes".into(), Some(1))
+        );
+        let password = UiaElement {
+            is_password: true,
+            ..e(control::EDIT, "Password")
+        };
+        assert_eq!(focus_of(std::slice::from_ref(&password)), None);
+        assert_eq!(focus_of(&[e(control::EDIT, "x"), password]), None);
+        assert_eq!(focus_of(&[]), None);
+    }
 
     #[test]
     fn a_document_is_not_a_text_field() {

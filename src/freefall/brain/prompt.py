@@ -141,6 +141,9 @@ _WINDOWS_START_LINE = """- Press win to open Start, ctrl+l for the browser addre
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut."""
 _WINDOWS_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Downloads"). Never press win or alt+tab for that: they do not reach the system here.
 - On this computer ctrl is the shortcut key."""
+# Drive on Windows: the real keyboard reaches Start, for what `open` does not find.
+_WINDOWS_DRIVE_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Downloads"): it comes to the front, ready for keys. Only when open does not find it, press win, type its name and press return.
+- On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut."""
 WINDOWS_OPEN_COMMAND = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Notepad")\n'
@@ -276,6 +279,7 @@ def system_prompt(
     language: str = "",
     app_client: bool = False,
     can_open: bool = False,
+    drive: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
@@ -286,6 +290,8 @@ def system_prompt(
 
     can_open: a client off macOS that runs `open "Name"` (capability `open`):
     on Windows the prompt lists it and stops suggesting Start.
+    drive: that client moves the real pointer and types with the real keyboard,
+    so Start stays as the way to what `open` does not find.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -307,9 +313,9 @@ def system_prompt(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )
     if can_open and not guide and platform == "windows":
-        prompt = prompt.replace(_WINDOWS_START_LINE, _WINDOWS_OPEN_LINES).replace(
-            "wait MS ", WINDOWS_OPEN_COMMAND + "wait MS ", 1
-        )
+        prompt = prompt.replace(
+            _WINDOWS_START_LINE, _WINDOWS_DRIVE_OPEN_LINES if drive else _WINDOWS_OPEN_LINES
+        ).replace("wait MS ", WINDOWS_OPEN_COMMAND + "wait MS ", 1)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":

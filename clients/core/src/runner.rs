@@ -6,6 +6,9 @@
 //!                  [--seconds N] [--ask-parent]
 //! ```
 //!
+//! Drive (the real mouse and keyboard) needs `--ask-parent`: the program that
+//! starts the client asks the user first, on every run.
+//!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
@@ -103,16 +106,18 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.speak && a.live.is_none() {
         return Err("--speak goes with --live".into());
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // Drive moves the user's real pointer and types with their keyboard: only
+    // a program that can show the questions (Freefall PT) may start it, and it
+    // answers the `drive` question before anything is connected or captured.
+    if a.mode == Mode::Drive && !a.ask_parent {
+        return Err(
+            "drive mode needs --ask-parent: the program that starts it asks you before Freefall \
+             uses your mouse and keyboard, as Freefall PT does"
+                .into(),
+        );
+    }
+    if a.mode == Mode::Drive && a.live.is_some() {
+        return Err("--live does not use the mouse and keyboard yet: leave out --mode drive".into());
     }
     // Background acts only on a bound app: --private binds one, --any-app lets
     // the agent open one. Without either, a full screen session would answer
@@ -133,7 +138,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME | --any-app] [--seconds N] [--yes] [--ask-parent] [--no-draw] [--live PROVIDER [--speak]]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME | --any-app] [--seconds N] [--yes] [--ask-parent] [--no-draw] [--live PROVIDER [--speak]]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -280,7 +285,16 @@ pub fn run_with_output(
     if a.no_draw {
         backends.overlay = None;
     }
+    // Before the connection: a no leaves nothing behind. Only `--fake` runs
+    // have no gate, and their input goes nowhere.
+    if a.mode == Mode::Drive
+        && let Some(gate) = &mut hooks.consent
+    {
+        gate.drive(a.private.is_none())?;
+        output("drive: you allowed the mouse and the keyboard for this run".into());
+    }
     let mut cfg = ClientConfig::new(client_name);
+    cfg.drive_consent = a.mode == Mode::Drive;
     // A brain this launch started proves its token before anything is sent
     // (Session::start fails otherwise); any other brain is named unverified.
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
@@ -351,6 +365,9 @@ pub fn run_with_output(
     let outcome = if a.live.is_some() {
         converse(&mut c, request, a.speak, budget, || start.elapsed(), &mut output)
     } else {
+        if a.mode == Mode::Drive {
+            c.wait_hands_off()?;
+        }
         c.send_text(request)?;
         wait_for_task(&mut c, budget, || start.elapsed())
     };
@@ -370,6 +387,8 @@ pub fn run_with_output(
     }
     if c.stopped() {
         output("stopped: Esc pressed twice".into());
+    } else if c.taken_over && outcome.is_err() {
+        output(TAKEN_OVER.into());
     }
     if !released.is_empty() {
         output(format!("released: {}", released.join(", ")));
@@ -392,6 +411,15 @@ pub fn run_with_output(
         show_drawings(&mut c, stay, &mut output);
     }
     outcome
+}
+
+/// Printed when the user's own mouse or keyboard input ended the task.
+pub const TAKEN_OVER: &str = "stopped: you used the mouse or the keyboard";
+
+/// How often a new frame goes to the brain. Every turn waits for one taken
+/// after the last command, so with the real mouse and keyboard they are closer.
+fn frame_interval(mode: Mode) -> Duration {
+    Duration::from_millis(if mode == Mode::Drive { 300 } else { 1000 })
 }
 
 /// How long drawings may stay once the task is done: they go with the client,
@@ -554,8 +582,9 @@ fn wait_for_task<T: Transport>(
         if now >= budget {
             break;
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+        if now.saturating_sub(last_frame) >= frame_interval(c.cfg.mode) {
             c.capture_once()?;
+            c.report_focus()?;
             last_frame = elapsed();
         }
     }
@@ -1009,7 +1038,7 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_is_the_default_and_drive_is_refused() {
+    fn dry_run_is_the_default_and_drive_needs_someone_to_ask() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
             (a.mode, a.fake, a.brain.as_str()),
@@ -1017,6 +1046,14 @@ mod tests {
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert!(
+            parse_args(&s(&["--mode", "drive", "--yes"])).is_err(),
+            "--yes is for the recipients"
+        );
+        assert!(parse_args(&s(&["--mode", "drive", "--ask-parent"])).is_ok());
+        assert!(parse_args(&s(&["--mode", "drive", "--ask-parent", "--private", "notepad"])).is_ok());
+        assert!(parse_args(&s(&["--mode", "drive", "--ask-parent", "--any-app"])).is_err());
+        assert!(parse_args(&s(&["--mode", "drive", "--ask-parent", "--live", "gemini-live"])).is_err());
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()

@@ -1,8 +1,10 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
+import time
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -17,7 +19,7 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import FOCUS_UNKNOWN, MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
 
@@ -366,7 +368,7 @@ class WireSink(Executor):
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
 # unknown still stops the task, and so does every refusal in Drive mode, where
-# the real pointer and keyboard are in play.
+# the real pointer and keyboard are in play (but see DRIVE_NOT_FOUND).
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 
@@ -385,6 +387,7 @@ RECOVERY_HINTS = {
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
+FOCUS_WAIT_S = 2.5  # how long a line waits for that report instead of asking
 
 
 def _cmd_serial(cmd_id) -> int:
@@ -394,11 +397,22 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
-def recoverable(error, mode):
-    """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+DRIVE_NOT_FOUND = (
+    "no app or folder has that exact name on this computer. If the app is on screen, click it; else press win, "
+    "type its name and look at the results before you press return."
+)
+
+
+def recoverable(error, mode, platform=None):
+    """The planner hint for a client refusal it may recover from, else None.
+    In Drive only a name `open` did not find on Windows: it ran nothing, and
+    Start may know the app by another name."""
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code = error.split(":")[0].strip()
+    if mode == "drive" and resolve_platform(platform) == "windows":
+        return DRIVE_NOT_FOUND if code == "open_not_found" else None
+    return RECOVERY_HINTS.get(code) if mode in ("background", "dry-run") else None
 
 
 def client_to_session(at, frame):
@@ -414,6 +428,7 @@ def client_to_session(at, frame):
 class SessionBrain(Brain):
     recording: Recording | None = None
     _recoveries = 0
+    _checked = None  # what the line being dispatched was assessed with: (frame, context, plan)
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def __init__(self, *args, **kwargs):
@@ -501,7 +516,37 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
+    async def _finalize(self, cmd, assessed):
+        """A line that presses the focused element was checked while the lines
+        before it had not run, or too soon after them, so nobody could name
+        that element. Every earlier line has run by now: on a client that
+        reports focus (`ax_focus`), wait for a report from after them and
+        check the line again with the element it names. Only this one reason
+        to ask is looked at again, and the second check has every rule of the
+        first: a Send button, a chat box or no report in time still asks."""
+        if assessed.action == "confirm" and assessed.reason == FOCUS_UNKNOWN and self._checked is not None:
+            focus = await self._fresh_focus()
+            if focus is not None:
+                frame, context, plan = self._checked
+                assessed = await self.gate.assess(cmd, frame, context, **{**plan, "targets": [focus], "app": None})
+        return await super()._finalize(cmd, assessed)
+
+    async def _fresh_focus(self):
+        """`client_focus()` once it counts; None when it does not in time, or
+        in a session whose client sends none (Windows Drive does)."""
+        s = self.executor.s
+        if s.mode != "drive" or resolve_platform(s.platform) != "windows" or not s.reports_focus:
+            return None
+        end = time.monotonic() + FOCUS_WAIT_S
+        while (focus := self.client_focus()) is None and time.monotonic() < end and not self._stopping():
+            await asyncio.sleep(0.05)
+        return focus
+
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+        self._checked = None
+        if plan is not None:
+            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            self._checked = (frame, context, plan)
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
@@ -563,7 +608,7 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+            elif (hint := recoverable(error, s.mode, s.platform)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1

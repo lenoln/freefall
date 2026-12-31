@@ -7,6 +7,9 @@ use std::ffi::c_void;
 use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
@@ -79,6 +82,37 @@ pub fn image_path(pid: u32) -> Option<String> {
     // SAFETY: buf holds len u16s; len is updated to the written length.
     unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
     Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+/// The process that started this one. Read once: it cannot change.
+pub fn parent_pid() -> Option<u32> {
+    static PARENT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *PARENT.get_or_init(|| {
+        let me = std::process::id();
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: a snapshot owned by Process (closed on drop) and an entry
+        // whose size is set, both alive for the calls.
+        unsafe {
+            let all = Process(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?);
+            let mut found = Process32FirstW(all.0, &mut entry);
+            while found.is_ok() {
+                if entry.th32ProcessID == me {
+                    return Some(entry.th32ParentProcessID);
+                }
+                found = Process32NextW(all.0, &mut entry);
+            }
+        }
+        None
+    })
+}
+
+/// The program that shows the user the agent's questions: the one that
+/// started this client, or any Freefall PT.
+pub fn shows_questions(pid: u32) -> bool {
+    pid != 0 && (parent_pid() == Some(pid) || image_path(pid).is_some_and(|image| winlist::is_confirming_app(&image)))
 }
 
 pub fn hwnd(raw: isize) -> HWND {
@@ -234,6 +268,13 @@ mod tests {
         // the exited process must answer None anyway. (From public #75.)
         assert_eq!(start_time(pid), None);
         assert_eq!(start_time(0), None);
+    }
+
+    #[test]
+    fn the_parent_process_is_known() {
+        let parent = parent_pid().expect("a parent");
+        assert_ne!(parent, std::process::id());
+        assert!(start_time(parent).is_some(), "cargo waits for its tests");
     }
 
     #[test]

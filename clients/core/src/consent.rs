@@ -62,6 +62,31 @@ impl Gate {
         gate
     }
 
+    /// Drive mode moves the user's real pointer and types with their real
+    /// keyboard: the program that shows the questions says yes to that before
+    /// every run, and the answer is never kept. A terminal cannot (`--yes`
+    /// covers the recipients only).
+    pub fn drive(&mut self, whole_screen: bool) -> Result<(), String> {
+        let text = if whole_screen {
+            "in any app on the screen"
+        } else {
+            "in the shared app"
+        };
+        let yes = self.parent.as_ref().is_some_and(|parent| {
+            parent.borrow_mut().wait(&Question {
+                id: "drive".into(),
+                kind: "drive",
+                text: text.into(),
+                seconds: CONSENT_WAIT.as_secs(),
+            })
+        });
+        if yes {
+            Ok(())
+        } else {
+            Err("nothing done: you did not allow the mouse and the keyboard".into())
+        }
+    }
+
     /// Print `line` (what is shared, how to stop) after the yes, not before
     /// the question.
     pub fn sharing(mut self, line: String) -> Self {
@@ -332,6 +357,35 @@ mod tests {
         g.check(&names(&["OpenAI"]), &mut |_| {}).unwrap();
         assert!(asked.borrow().is_empty(), "the new yes replaced it");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_mouse_and_keyboard_need_a_yes_on_every_run() {
+        use crate::ask::Parent;
+        let path = dir("drive").join(FILE);
+        let run = |answer: &'static str| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let log = asked.clone();
+            let show = Box::new(move |l: String| {
+                if l.starts_with("ask: ") {
+                    tx.send(format!("drive {answer}")).unwrap();
+                }
+                log.borrow_mut().push(l);
+            });
+            let parent = Rc::new(RefCell::new(Parent::new(rx, show)));
+            let mut gate = Gate::parent(Some(path.clone()), true, parent);
+            let result = gate.drive(true);
+            assert!(asked.borrow()[0].contains("\"kind\":\"drive\""), "{:?}", asked.borrow());
+            result
+        };
+        run("yes").unwrap();
+        assert!(!path.exists(), "never kept");
+        assert!(run("no").unwrap_err().contains("did not allow"));
+        // A terminal cannot say it, --yes included.
+        let (mut g, asked) = gate(&path, true, &[Some("y")]);
+        assert!(g.drive(true).is_err());
+        assert!(asked.borrow().is_empty());
     }
 
     #[test]

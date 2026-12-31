@@ -41,6 +41,17 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// The element that has the keyboard in the app in front.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Focus {
+    pub app: TargetBinding,
+    pub role: String,
+    /// Its name, else its nearest named ancestor's; may be empty.
+    pub title: String,
+    /// The title and text of the dialog it sits in; may be empty.
+    pub context: String,
+}
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
@@ -49,6 +60,12 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// What has the keyboard now, whatever app is in front. None: unknown, a
+    /// password field, or the window that shows the user the agent's
+    /// questions. Never a value.
+    fn focus(&mut self) -> Option<Focus> {
+        None
+    }
 }
 
 pub trait Input {
@@ -67,6 +84,10 @@ pub trait Input {
     /// "user holds a modifier" check, and lets go of them in `release_all`.
     fn held(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// Where the pointer is, in global points. None: unknown.
+    fn pointer(&self) -> Option<(f64, f64)> {
+        None
     }
     /// Let go of everything the agent holds; returns what was released. The
     /// session calls it on Esc twice, user takeover, a failed post, `release
@@ -142,9 +163,15 @@ pub trait Opener {
     /// Name to app, plain folder or link. Opens nothing. Errors are the
     /// macOS client's: open_not_found, open_scheme_refused, open_invalid_url.
     fn resolve(&self, name: &str) -> Result<OpenTarget, String>;
-    /// Open it without taking the user's focus. For an app, the instance
-    /// input may go to now; None when its window could not be told.
-    fn open(&mut self, target: &OpenTarget) -> Result<Option<TargetBinding>, String>;
+    /// Open it. `front` false: without taking the user's focus. True (drive
+    /// mode, where keys go to the window in front): in front of the others;
+    /// an app whose window does not get there is an error. For an app, the
+    /// instance that shows it now; None when its window could not be told.
+    fn open(&mut self, target: &OpenTarget, front: bool) -> Result<Option<TargetBinding>, String>;
+    /// Bring a running app's window in front of the others (drive mode).
+    fn bring_to_front(&mut self, _app: TargetBinding) -> Result<(), String> {
+        Err("open_failed: this client cannot bring a window to the front".into())
+    }
 }
 
 /// A client that cannot open anything yet.
@@ -154,7 +181,7 @@ impl Opener for NoOpener {
     fn resolve(&self, _: &str) -> Result<OpenTarget, String> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
-    fn open(&mut self, _: &OpenTarget) -> Result<Option<TargetBinding>, String> {
+    fn open(&mut self, _: &OpenTarget, _: bool) -> Result<Option<TargetBinding>, String> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
 }

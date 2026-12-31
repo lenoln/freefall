@@ -296,6 +296,7 @@ class Session:
         self.asked = set()
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
+        self.reports_focus = False  # a client.state with `ax_focus` came: this client can name the focus
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -826,6 +827,7 @@ class Session:
                 # it (another app in front in Private mode) is unknown.
                 self.state.pop("frontmost_bundle", None)
                 self.state.update(d)
+                self.reports_focus = self.reports_focus or isinstance(d.get("ax_focus"), dict)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:
                     self.consent = self.drive_consent(d["drive_consent"])
@@ -1024,6 +1026,7 @@ class Session:
                 app_client=not self.local,
                 can_open="open" in self.capabilities and not self.local,
                 background=self.mode == "background",
+                drive=self.mode == "drive",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.

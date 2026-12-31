@@ -6,7 +6,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, Audio, AxAction, Backends, Capture, Frame, Input, OpenKind, OpenTarget, Opener};
+use crate::backend::{
+    Accessibility, Audio, AxAction, Backends, Capture, Focus, Frame, Input, OpenKind, OpenTarget, Opener,
+};
 use crate::draw::{Font, Measure, Overlay, Pt, Rect, SharedStore, Under};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -81,6 +83,7 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    pub focus: Rc<RefCell<Option<Focus>>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -96,6 +99,9 @@ impl Accessibility for FakeAccessibility {
             AxAction::Focus => "ax-focus",
             AxAction::Insert(_) => "ax-insert",
         })
+    }
+    fn focus(&mut self) -> Option<Focus> {
+        self.focus.borrow().clone()
     }
 }
 
@@ -226,6 +232,8 @@ pub struct FakeOpener {
     pub opened: Rc<RefCell<Vec<String>>>,
     /// The instance an opened app gets.
     pub app: Rc<RefCell<Option<TargetBinding>>>,
+    /// What was asked to come to the front: a name, or a running app's pid.
+    pub fronted: Rc<RefCell<Vec<String>>>,
 }
 
 impl Opener for FakeOpener {
@@ -241,8 +249,15 @@ impl Opener for FakeOpener {
             apps: Vec::new(),
         })
     }
-    fn open(&mut self, target: &OpenTarget) -> Result<Option<TargetBinding>, String> {
+    fn bring_to_front(&mut self, app: TargetBinding) -> Result<(), String> {
+        self.fronted.borrow_mut().push(app.pid.to_string());
+        Ok(())
+    }
+    fn open(&mut self, target: &OpenTarget, front: bool) -> Result<Option<TargetBinding>, String> {
         self.opened.borrow_mut().push(target.what.clone());
+        if front {
+            self.fronted.borrow_mut().push(target.what.clone());
+        }
         Ok(self.app.borrow().filter(|_| target.kind == OpenKind::App))
     }
 }
@@ -253,6 +268,8 @@ pub struct FakeHandles {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
+    /// What has the keyboard, for `client.state`.
+    pub focus: Rc<RefCell<Option<Focus>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -260,6 +277,7 @@ pub struct FakeHandles {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     pub opened: Rc<RefCell<Vec<String>>>,
     pub open_app: Rc<RefCell<Option<TargetBinding>>>,
+    pub fronted: Rc<RefCell<Vec<String>>>,
 }
 
 /// Never opens a device: tests queue what it hears and read what it played.
@@ -327,6 +345,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
+        focus: ax.focus.clone(),
         posted: input.posted.clone(),
         held: input.held.clone(),
         released: input.released.clone(),
@@ -334,6 +353,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         alive: probe.alive.clone(),
         opened: open.opened.clone(),
         open_app: open.app.clone(),
+        fronted: open.fronted.clone(),
     };
     (
         Backends {

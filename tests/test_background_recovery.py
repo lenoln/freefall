@@ -110,6 +110,34 @@ def test_a_windows_client_that_opens_apps_says_so_to_the_planner(monkeypatch):
     assert 'open "Name"' not in system_prompt(platform="windows", app_client=True)
 
 
+def test_windows_drive_opens_apps_in_front_and_survives_an_unknown_name(monkeypatch):
+    # The goal of Freefall PT: a spoken task done with the real mouse and
+    # keyboard. A name `open` does not know ran nothing, so the task goes on.
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [['open "Jogo"'], ["press win"], ['done "aberto"']], seen)
+
+    async def run():
+        async with client("drive", platform="windows", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.capabilities.add("open")
+            await send(ws, "input.text.append", text="Abra o jogo")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'open "Jogo"' and first["mode"] == "drive"
+            await refuse(ws, first, "open_not_found")
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == "press win"  # refused in Background, sent in Drive
+            await ack(ws, second)
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    system, context = seen[0]
+    assert "it comes to the front" in system and "Never press win" not in system
+    assert WINDOWS_BACKGROUND_HINT not in context
+    assert "press win, type its name" in seen[1][1]
+
+
 def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatch):
     # #747: the Windows and Linux clients refuse a focus line (or a press on a
     # text field) in Background mode, since focusing would pull the app to the
@@ -229,6 +257,10 @@ def test_recoverable_table_and_prompts():
         == (RECOVERY_HINTS["background_focus"])
     )
     assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
+    assert recoverable("open_not_found", "drive", "macos") is None
+    assert recoverable("open_not_found", "drive", "windows")  # nothing ran, and Start may find it
+    for error in ("off_target_window: x", "open_failed: x", "bad_command: x", "no_target_app"):
+        assert recoverable(error, "drive", "windows") is None
     for mode in ("drive", "guide"):
         assert recoverable("no_target_app", mode) is None
     for error in ("stale_target", "open_failed", "", None, "deny"):
