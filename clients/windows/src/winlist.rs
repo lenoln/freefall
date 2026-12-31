@@ -618,7 +618,7 @@ mod tests {
 
     #[test]
     fn freefall_pt_is_told_by_its_file_name() {
-        assert!(is_confirming_app(r"C:\Users\ana\Downloads\freefall-pt.EXE"));
+        assert!(is_confirming_app(r"D:\Baixados\freefall-pt.EXE"));
         assert!(!is_confirming_app(r"C:\Windows\System32\notepad.exe"));
     }
 
