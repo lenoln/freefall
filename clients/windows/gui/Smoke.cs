@@ -125,7 +125,10 @@ internal sealed partial class Freefall
             };
             source.SelectedIndex = 1;
             agree.Checked = true;
+            SilentMs = 300;
             Authorize();
+            await Task.Delay(800);
+            if (!status.Text.Contains("não escreveu nada")) throw new Exception("Silent dictation: " + status.Text);
             words.Text = "Pergunta";
             await Task.Delay(1500);
             words.Text += " completa";
@@ -307,7 +310,12 @@ internal sealed partial class Freefall
         tell = delegate(string text, bool question) { why = text; return true; };
         act.Checked = true;
         send.PerformClick();
-        if (active != null || why == null || !why.Contains("dite a tarefa")) throw new Exception("Empty action");
+        if (active != null || why == null || !why.Contains("campo de texto está vazio")) throw new Exception("Empty action");
+        if (dictate.Text != "Falar e executar" || listen.Visible) throw new Exception("Spoken task button");
+        dictate.PerformClick();
+        if (session == null) throw new Exception("Spoken task from the main window");
+        session.Close();
+        if (session != null || !act.Checked) throw new Exception("Actions after a spoken task");
         ways.SelectedIndex = 1;
         if (RealInput || consent.Text.Contains("teclado") || VoiceWay() != "em segundo plano") throw new Exception("Background actions");
         ways.SelectedIndex = 0;

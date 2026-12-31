@@ -326,7 +326,8 @@ Feche o cliente original e a janela Freefall brain antes de começar.
 
 Fale um pedido, e o Freefall usa o mouse e o teclado para fazer.
 
-1. Abra o **Modo de voz** (Ctrl + Alt + V) e deixe **Executar o que eu pedir**.
+1. Abra o **Modo de voz** (Ctrl + Alt + V) ou, com **Executar ações** marcado,
+   clique em **Falar e executar**. Deixe **Executar o que eu pedir**.
 2. Escolha a entrada de voz: **Voz local**, se você já baixou o modelo, ou
    **Win + H**. Marque **Conversa contínua** para ele voltar a ouvir depois de
    cada tarefa concluída.
@@ -339,6 +340,9 @@ Fale um pedido, e o Freefall usa o mouse e o teclado para fazer.
 **Para parar, aperte Esc duas vezes.** Ctrl + Alt + V também para. Se você usar
 o mouse ou o teclado enquanto ele executa um comando, a tarefa para e o controle
 volta para você. O que já foi feito não é desfeito.
+
+O Win + H é do Windows e não avisa quando falha. Se nada for escrito, teste-o no
+Bloco de Notas ou baixe a voz local.
 
 ### Executar ações
 

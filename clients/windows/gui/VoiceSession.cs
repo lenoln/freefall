@@ -97,6 +97,9 @@ internal sealed partial class Freefall
         Func<byte[], VoicePanel, string, System.Threading.Tasks.Task> transmit;
         Func<string, VoicePanel, System.Threading.Tasks.Task> perform;
         const int DelayMs = 3000;
+        // Windows dictation tells nobody that it failed: say so after this long.
+        int SilentMs = 15000;
+        bool warned;
         readonly Label status = new Label(), details = new Label();
         readonly ComboBox source = new ComboBox(), input = new ComboBox();
         readonly TextBox words = new TextBox();
@@ -119,7 +122,7 @@ internal sealed partial class Freefall
             launchDictation = LaunchWindowsDictation;
             transmit = owner.Chat;
             perform = owner.Act;
-            Text = "Freefall PT 2.9   •   Voz";
+            Text = "Freefall PT 2.9.1   •   Voz";
             Font = owner.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -246,10 +249,15 @@ internal sealed partial class Freefall
             ClientSize = new Size(484, 268);
             var area = Screen.FromControl(this).WorkingArea;
             Location = new Point(area.Right - Width - 20, area.Top + 24);
-            details.Text = Acting ? "Executa o que você pedir • " + host.VoiceWay() : target == null ? "Somente texto • sem captura" : "Foto automática por envio • " + target.device;
             if (host.prefs.Wake) keyLabel.Text = "Comece com “Freefall” • Esc para sair";
             phase = Phase.Ready;
             Toggle();
+        }
+
+        string Scope()
+        {
+            return Acting ? "Executa o que você pedir • " + host.VoiceWay() :
+                target == null ? "Somente texto • sem captura" : "Foto automática por envio • " + target.device;
         }
 
         public void Toggle()
@@ -317,6 +325,8 @@ internal sealed partial class Freefall
             }
             int turn = ++generation;
             words.Clear();
+            warned = false;
+            details.Text = Scope();
             phase = Phase.Listening;
             action.Text = continuous.Checked ? "Pausar" : "Cancelar pergunta";
             words.ReadOnly = local;
@@ -369,6 +379,12 @@ internal sealed partial class Freefall
                     startPending = false;
                     if (!launchDictation()) { Ready("Pausado • selecione Nova pergunta"); return; }
                     status.Text = "Win + H solicitado • confira o microfone";
+                }
+                if (!local && elapsed.ElapsedMilliseconds >= SilentMs && words.TextLength == 0 && !warned) {
+                    warned = true;
+                    status.Text = "O Windows não escreveu nada até agora";
+                    details.Text = host.LocalVoiceReady ? "Encerre a sessão e escolha Voz local na próxima, em vez de Win + H." :
+                        "Teste o Win + H no Bloco de Notas ou baixe a voz local em IA e configurações, na aba Voz e jogo.";
                 }
                 return;
             }

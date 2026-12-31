@@ -193,7 +193,9 @@ internal sealed partial class Freefall
         string blocked = ModelBlock();
         if (blocked != null) return blocked;
         if (SelectedTarget() == null) return "Escolha onde agir na lista ao lado de Executar ações.";
-        if (task.Text.Trim().Length == 0) return "Escreva ou dite a tarefa no campo de texto e clique em Executar.";
+        if (task.Text.Trim().Length == 0) return "O campo de texto está vazio. Escreva a tarefa e clique em Executar, ou clique em Falar e executar.\n\n" +
+            "Se o Win + H não escreveu o que você falou, " + (LocalVoiceReady ? "use a voz local, que o botão Falar e executar já traz escolhida." :
+                "baixe a voz local em IA e configurações, na aba Voz e jogo.");
         return null;
     }
 

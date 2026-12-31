@@ -68,7 +68,7 @@ internal sealed partial class Freefall
                 displays.SelectedIndex = 0;
             }
         };
-        dictate.Click += delegate { Dictate(); };
+        dictate.Click += delegate { Speak(); };
         listen.Click += delegate { ReadLast(); };
         autoRead.CheckedChanged += delegate { if (!autoRead.Checked) Silence(); };
         floating.CheckedChanged += delegate { ShowPalette(); };
@@ -126,7 +126,7 @@ internal sealed partial class Freefall
                 palette.Controls.Add(b);
             }
             open.Click += delegate { BringChat(); };
-            paletteMic.Click += delegate { BringChat(); Dictate(); };
+            paletteMic.Click += delegate { BringChat(); Speak(); };
             paletteRead.Click += delegate { ReadLast(); };
             palette.FormClosing += delegate(object sender, FormClosingEventArgs e) {
                 if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; floating.Checked = false; }
@@ -139,13 +139,16 @@ internal sealed partial class Freefall
     void UpdateVoice()
     {
         dictate.Enabled = active == null && !reviewing;
-        dictate.Text = recording ? "Cancelar" : "Ditar";
+        dictate.Text = recording ? "Cancelar" : act.Checked ? "Falar e executar" : "Ditar";
+        // A spoken task needs no Executar click: its button takes the place of Ouvir.
+        listen.Visible = !act.Checked || recording;
+        dictate.Width = (listen.Visible ? listen.Left - 10 : listen.Right) - dictate.Left;
         listen.Text = speaking ? "Silenciar" : "Ouvir";
         listen.Enabled = speaking || active == null && !reviewing && !recording && turns.Count > 0;
         displays.Enabled = active == null && !reviewing && !recording;
         floating.Enabled = active == null && !reviewing;
         if (palette != null && !palette.IsDisposed) {
-            paletteMic.Text = dictate.Text;
+            paletteMic.Text = recording ? "Cancelar" : act.Checked ? "Falar" : "Ditar";
             paletteMic.Enabled = dictate.Enabled;
             paletteRead.Text = listen.Text;
             paletteRead.Enabled = listen.Enabled;
@@ -230,6 +233,13 @@ internal sealed partial class Freefall
             MessageBox.Show(this, "Não foi possível ler em português. Confira a saída de áudio e instale uma voz em português compatível com SAPI nas configurações de fala do Windows.", "Leitura em voz alta");
         }
         UpdateVoice();
+    }
+
+    // With "Executar ações" on, what is said is done, not only written down.
+    void Speak()
+    {
+        if (act.Checked && !recording) StartSession();
+        else Dictate();
     }
 
     void Dictate()
