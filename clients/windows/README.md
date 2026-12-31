@@ -403,6 +403,19 @@ Use fone de ouvido durante o jogo: o som das caixas entra no microfone e pode
 virar texto ou atrasar o fim da frase. Se aparecer o aviso do Visual C++,
 instale o Visual C++ Redistributable x64 da Microsoft.
 
+### Escolher o microfone e a saída de áudio
+
+Em **IA e configurações → Som**, escolha o microfone da voz local e a saída da
+leitura em voz alta. A opção **Padrão do Windows** mostra qual dispositivo o
+Windows está usando agora. **Testar** usa o dispositivo escolhido antes de
+salvar: o microfone mostra o que ouviu (com a voz local baixada) e a saída fala
+uma frase.
+
+- Se o microfone escolhido for desconectado, o Freefall avisa e não abre outro.
+- Se a saída escolhida for desconectada, a leitura sai no padrão do Windows.
+- O ditado **Win + H** sempre usa o microfone padrão do Windows. O cliente do
+  terminal (`--live`) também usa os dispositivos padrão.
+
 ### Voz e desempenho do Ollama na versão 2.6
 
 O texto aparece durante a geração. No modo de voz ou com **Ler respostas**
@@ -586,6 +599,6 @@ ainda não foi autorizado, use o atalho original **Freefall** para conferir os
 destinatários e consentir no terminal. Feche as duas janelas antes de voltar.
 O botão de autorização da interface não substitui a autorização do cliente.
 
-The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs, gui/Conversation.cs, gui/VoiceSession.cs, gui/Settings.cs, gui/LocalVoice.cs and gui/Actions.cs with the .NET Framework compiler.
+The Windows MSI build compiles gui/Freefall.cs, gui/Assistant.cs, gui/Conversation.cs, gui/VoiceSession.cs, gui/Settings.cs, gui/LocalVoice.cs, gui/Sound.cs and gui/Actions.cs with the .NET Framework compiler.
 Smoke.cs is test-only and runs a fake subprocess without capturing a desktop.
 bench/Bench.cs times a question until its first text is on screen, against a fake local model.

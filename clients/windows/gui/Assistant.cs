@@ -302,10 +302,17 @@ internal sealed partial class Freefall
         return names.ToArray();
     }
 
-    ISpeech CreateSpeech()
+    ISpeech CreateSpeech(Preferences choice = null)
     {
-        return new SpeechService(prefs, LocalVoiceReady ?
-            new LocalDictation(VoiceProcess(BrainPython, "-I -B -m freefall.audio.dictation --model " + VoiceModel)) : null);
+        choice = choice ?? prefs;
+        return new SpeechService(choice, LocalVoiceReady ?
+            new LocalDictation(VoiceProcess(BrainPython, DictationArguments(choice.Microphone))) : null);
+    }
+
+    static string DictationArguments(string microphone)
+    {
+        return "-I -B -m freefall.audio.dictation --model " + VoiceModel +
+            (String.IsNullOrEmpty(microphone) ? "" : " --microphone " + Quote(microphone));
     }
 
     sealed class SpeechService : ISpeech
@@ -316,6 +323,7 @@ internal sealed partial class Freefall
         public string Problem { get { return local == null ? null : local.Problem; } }
         public void Warm() { if (local != null) local.Warm(); }
         SpeechSynthesizer reader;
+        SpeakerStream speaker; // null: the Windows default device
         SpeechRecognitionEngine engine;
 
         readonly System.Threading.SynchronizationContext ui = System.Threading.SynchronizationContext.Current;
@@ -335,11 +343,25 @@ internal sealed partial class Freefall
             reader.SelectVoice(String.IsNullOrEmpty(options.Voice) ? pick.VoiceInfo.Name : options.Voice);
             reader.Rate = options.Rate;
             reader.Volume = options.Volume;
-            reader.SetOutputToDefaultAudioDevice();
+            int device = SoundDevices.Speaker(options.Speaker);
+            if (device < 0) reader.SetOutputToDefaultAudioDevice();
+            else {
+                speaker = new SpeakerStream(device);
+                reader.SetOutputToAudioStream(speaker, SpeakerStream.Speech);
+            }
             reader.SpeakCompleted += delegate {
-                ui.Post(delegate { if (reader == current) finished(); }, null);
+                ui.Post(delegate { if (reader == current) Finish(current, finished); }, null);
             };
             reader.SpeakAsync(text);
+        }
+
+        // With a chosen device the voice is ready before its sound was played.
+        async void Finish(SpeechSynthesizer current, Action finished)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew(); // An unplugged device may never say it is done.
+            double limit = speaker == null ? 0 : speaker.Length / (SpeakerStream.Rate * 2.0) + 2;
+            while (reader == current && speaker != null && !speaker.Played && clock.Elapsed.TotalSeconds < limit) await System.Threading.Tasks.Task.Delay(30);
+            if (reader == current) finished();
         }
 
         public void StartDictation(Action<string> progress, Action<string> finished, bool keep)
@@ -375,6 +397,9 @@ internal sealed partial class Freefall
         {
             var old = reader;
             reader = null;
+            var device = speaker;
+            speaker = null;
+            if (device != null) device.Dispose(); // First: it ends the sound at once.
             if (old != null) old.Dispose();
         }
 

@@ -169,6 +169,7 @@ internal sealed partial class Freefall
                 case "model": return "Falha no modelo de voz. Baixe de novo em Voz e jogo.";
                 case "runtime": return "Instale o Visual C++ Redistributable x64 da Microsoft.";
                 case "muted": return "Microfone mudo ou bloqueado no Windows.";
+                case "missing": return "Microfone escolhido não encontrado. Confira na aba Som.";
                 default: return "Microfone indisponível. Confira no Windows.";
             }
         }

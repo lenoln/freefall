@@ -408,8 +408,72 @@ internal sealed partial class Freefall
         save.Checked = true;
     }
 
+    // What System.Speech asks of the stream behind a chosen speaker: write only, no seeking.
+    sealed class Sink : Stream
+    {
+        long written;
+        public override bool CanRead { get { return false; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return true; } }
+        public override long Length { get { return written; } }
+        public override long Position { get { return written; } set { throw new NotSupportedException(); } }
+        public override void Flush() {}
+        public override int Read(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count) { written += count; }
+    }
+
+    void CheckSound()
+    {
+        // A machine without a sound card lists nothing, and must not fail.
+        var microphones = SoundDevices.Names(true);
+        var speakers = SoundDevices.Names(false);
+        Console.WriteLine("Microphones: " + String.Join(" | ", microphones) + " (default " + SoundDevices.Default(true) + ")");
+        Console.WriteLine("Speakers: " + String.Join(" | ", speakers) + " (default " + SoundDevices.Default(false) + ")");
+        if (SoundDevices.Speaker("") != -1 || SoundDevices.Speaker("Não existe") != -1) throw new Exception("Missing speaker");
+        foreach (string name in speakers) {
+            if (SoundDevices.Speaker(name) < 0) throw new Exception("Speaker not found: " + name);
+            using (var speaker = new SpeakerStream(SoundDevices.Speaker(name))) {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < 5; i++) speaker.Write(new byte[SpeakerStream.Rate / 5], 0, SpeakerStream.Rate / 5); // 0.5 s
+                while (!speaker.Played && clock.ElapsedMilliseconds < 5000) System.Threading.Thread.Sleep(20);
+                Console.WriteLine("Played on " + name + " in " + clock.ElapsedMilliseconds + " ms");
+                if (!speaker.Played || clock.ElapsedMilliseconds < 300) throw new Exception("Playback on " + name);
+            }
+        }
+        using (var sink = new Sink())
+        using (var reader = new System.Speech.Synthesis.SpeechSynthesizer()) {
+            if (reader.GetInstalledVoices().Count > 0) {
+                reader.SetOutputToAudioStream(sink, SpeakerStream.Speech);
+                reader.Speak("Hello");
+                if (sink.Length < SpeakerStream.Rate / 5) throw new Exception("Speech to a chosen speaker");
+            }
+        }
+        if (DictationArguments("").Contains("--microphone") || DictationArguments(null).Contains("--microphone") ||
+            !DictationArguments("Fone \"A\"").EndsWith(" --microphone \"Fone \\\"A\\\"\"")) throw new Exception("Microphone argument");
+        var before = prefs;
+        prefs = new Preferences { Microphone = "Fone que saiu", Speaker = "Caixa que saiu" };
+        using (var dialog = new SettingsDialog(this)) dialog.CheckSound();
+        prefs = before;
+    }
+
+    sealed partial class SettingsDialog
+    {
+        public void CheckSound()
+        {
+            // An unplugged device stays chosen, and is shown as unplugged.
+            if (Chosen(microphones) != "Fone que saiu" || !microphones.Text.Contains("desconectado") ||
+                Chosen(speakers) != "Caixa que saiu") throw new Exception("Unplugged device forgotten");
+            microphones.SelectedIndex = 0;
+            if (Chosen(microphones) != "" || !microphones.Text.StartsWith(WindowsDefault)) throw new Exception("Default device");
+            if (tryMicrophone.Enabled) throw new Exception("Microphone test without the local voice");
+        }
+    }
+
     void CheckSettings()
     {
+        CheckSound();
         if (WakeQuestion("Freefall, qual o preço?") != "qual o preço?" ||
             WakeQuestion("Free Fall teste") != "teste" || WakeQuestion("oi") != "")
             throw new Exception("Wake phrase");
@@ -437,11 +501,12 @@ internal sealed partial class Freefall
         }
         foreach (string server in new[] { Ollama, Studio }) {
             var localPrefs = new Preferences { Server = server, TextModel = "texto", Vision = "foto",
-                Context = 8192, Think = true, Minutes = 8, Pixels = 1920, Gamer = true, Memory = "Use reais", Volume = 34, Rate = 2 };
+                Context = 8192, Think = true, Minutes = 8, Pixels = 1920, Gamer = true, Memory = "Use reais", Volume = 34, Rate = 2,
+                Microphone = "Fone (2- USB)", Speaker = "Alto-falantes" };
             WritePrefs(localPrefs);
             using (var test = new Freefall(folder)) {
                 if (test.prefs.Server != server || !test.prefs.Local || test.HasLegacy ||
-                    test.prefs.Rate != 2 || test.prefs.Volume != 34) throw new Exception("Provider persistence");
+                    test.prefs.Rate != 2 || test.prefs.Microphone != "Fone (2- USB)" || test.prefs.Speaker != "Alto-falantes" || test.prefs.Volume != 34) throw new Exception("Provider persistence");
                 test.screen.Checked = true;
                 if (test.SelectedMonitor() == null || test.consent.Text.Contains(Cloud))
                     throw new Exception("Local capture path");

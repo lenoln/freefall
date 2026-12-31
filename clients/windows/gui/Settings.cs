@@ -31,6 +31,7 @@ internal sealed partial class Freefall
         [DataMember] public int OllamaPort = 11434, StudioPort = 1234;
         [DataMember] public bool Gamer, Wake;
         [DataMember] public string Memory = "", Voice = "";
+        [DataMember] public string Microphone = "", Speaker = ""; // "": the Windows default
         [DataMember] public int Rate = 0, Volume = 100;
 
         [DataMember] public int Context = 4096, Minutes = 5, Pixels = 1280;
@@ -486,7 +487,7 @@ internal sealed partial class Freefall
         {
             app = owner;
             var p = app.prefs;
-            Text = "Freefall PT 2.9.2   •   Configurações";
+            Text = "Freefall PT 2.9.3   •   Configurações";
             Font = owner.Font;
             ForeColor = Ink;
             ClientSize = new Size(574, 510);
@@ -498,8 +499,9 @@ internal sealed partial class Freefall
             var models = new TabPage("Seleção de IA");
             var voice = new TabPage("Voz e jogo");
             var personal = new TabPage("Memória e uso");
+            var sound = new TabPage("Som");
             var tests = new TabPage("Testes");
-            tabs.TabPages.AddRange(new TabPage[] { models, localTab, tests, voice, personal });
+            tabs.TabPages.AddRange(new TabPage[] { models, localTab, tests, voice, sound, personal });
             Put(tests, preload, "Carregar os modelos ao abrir o Freefall com Ollama", 14, 12, 510, 32);
             preload.Checked = p.Preload;
             Put(tests, new Label(), "Últimos 50 testes desta sessão • mais recentes primeiro", 14, 56, 510, 28);
@@ -563,6 +565,7 @@ internal sealed partial class Freefall
             wake.Checked = p.Wake;
             Put(voice, new Label(), "Só nas sessões de voz autorizadas. O filtro usa a transcrição. O ditado Win + H pode enviar áudio à Microsoft mesmo com IA local.", 18, 268, 486, 48);
             SetupLocalVoice(voice);
+            SetupSound(sound, p);
             Put(personal, new Label(), "Preferências que o modelo deve lembrar", 18, 18, 496, 26);
             memory.Multiline = true; memory.MaxLength = 1000; memory.ScrollBars = ScrollBars.Vertical;
             Put(personal, memory, p.Memory ?? "", 18, 50, 496, 112);
@@ -671,7 +674,8 @@ internal sealed partial class Freefall
                 Preload = preload.Checked, Context = (int)context.Value, Minutes = (int)minutes.Value, Think = thinking.Checked, Pixels = (int)pixels.Value,
                 TextModel = chat.Text.Trim(), Vision = vision.Text.Trim(), Gamer = gamer.Checked,
                 Memory = memory.Text.Trim(), Voice = voices.SelectedIndex > 0 ? voices.Text : "",
-                Rate = (int)speed.Value, Volume = (int)volume.Value, Wake = wake.Checked };
+                Rate = (int)speed.Value, Volume = (int)volume.Value, Wake = wake.Checked,
+                Microphone = Chosen(microphones), Speaker = Chosen(speakers) };
             if (next.Vision == "") next.Vision = next.TextModel;
             HashSet<string> excluded;
             if (Provider == Ollama && next.Vision != next.TextModel && noVision.TryGetValue(CatalogKey(Provider), out excluded) && excluded.Contains(next.Vision)) {

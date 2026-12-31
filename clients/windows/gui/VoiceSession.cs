@@ -123,7 +123,7 @@ internal sealed partial class Freefall
             launchDictation = LaunchWindowsDictation;
             transmit = owner.Chat;
             perform = owner.Act;
-            Text = "Freefall PT 2.9.2   •   Voz";
+            Text = "Freefall PT 2.9.3   •   Voz";
             Font = owner.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
