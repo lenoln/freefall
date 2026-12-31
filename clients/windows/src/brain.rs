@@ -412,6 +412,12 @@ mod tests {
             addr.port()
         );
         let mut brain = StartedBrain::start(sh(&script), addr, Duration::from_secs(20)).unwrap();
+        // Printed before it listened, but read on another thread: on a busy
+        // machine the line can arrive after `start` returns.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while brain.notes().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(brain.notes(), ["note: model x needs KEY, which is not set"]);
         assert!(brain.exited().is_none(), "still running");
         drop(brain);
