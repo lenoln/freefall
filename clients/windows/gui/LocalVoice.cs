@@ -103,17 +103,19 @@ internal sealed partial class Freefall
             catch (System.ComponentModel.Win32Exception) {}
         }
 
-        public void Start(Action<string> status, Action<string> done)
+        // keep: the microphone stays open until someone speaks.
+        public void Start(Action<string> status, Action<string> done, bool keep = false)
         {
+            string command = "start " + (turn + 1) + (keep ? " keep" : "");
             Problem = null;
             turn++;
             progress = status;
             finished = done;
             status("Preparando o microfone…");
-            if (worker == null || !Send("start " + turn)) {
+            if (worker == null || !Send(command)) {
                 Drop();
                 Warm();
-                if (!Send("start " + turn)) { finished = null; throw new IOException(); }
+                if (!Send(command)) { finished = null; throw new IOException(); }
             }
         }
 

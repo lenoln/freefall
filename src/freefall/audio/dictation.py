@@ -9,6 +9,7 @@ local speech model and never written to disk or sent anywhere.
 
 stdin, one command per line (closing stdin ends the process):
     start <turn>    listen for one utterance
+    start <turn> keep    the same, with the microphone open until someone speaks
     cancel          stop listening and drop the audio
 stdout, one JSON object per line, each with the turn it belongs to:
     {"event": "listening"}            the microphone is open: speak now
@@ -76,8 +77,9 @@ async def words(transcribe, pcm: bytes, rate: int) -> str:
         raise Unusable("model", f"{type(exc).__name__}: {exc}") from exc
 
 
-async def listen(emit: Emit, transcribe, chunks: Chunks) -> None:
-    """One turn: from an open microphone to the words of one utterance."""
+async def listen(emit: Emit, transcribe, chunks: Chunks, keep: bool = False) -> None:
+    """One turn: from an open microphone to the words of one utterance. `keep`:
+    silence does not end it, only a microphone that delivers no sound at all."""
     vad = EnergyVAD(hangover_ms=HANGOVER_MS, max_utterance_s=MAX_UTTERANCE_S)
     idle = 0.0
     loudest = -120.0
@@ -99,7 +101,7 @@ async def listen(emit: Emit, transcribe, chunks: Chunks) -> None:
                     emit(event="text", text=text)
                     return
                 emit(event="listening")  # a click or a cough: keep listening
-            if idle >= IDLE_S:
+            if idle >= IDLE_S and (not keep or loudest <= MUTED_DBFS):
                 break
     if loudest <= MUTED_DBFS:
         emit(event="error", code="muted")
@@ -107,9 +109,9 @@ async def listen(emit: Emit, transcribe, chunks: Chunks) -> None:
         emit(event="text", text="")
 
 
-async def turn(emit: Emit, transcribe, open_microphone: Callable[[], Chunks]) -> None:
+async def turn(emit: Emit, transcribe, open_microphone: Callable[[], Chunks], keep: bool = False) -> None:
     try:
-        await listen(emit, transcribe, open_microphone())
+        await listen(emit, transcribe, open_microphone(), keep)
     except Unusable as exc:
         print(exc, file=sys.stderr, flush=True)
         emit(event="error", code=exc.code)
@@ -134,13 +136,14 @@ async def serve(commands: AsyncIterator[str], write: Callable[[dict], None], tra
             continue
         await stop()
         current = None
-        if word == "start" and rest.isdecimal():
-            number = int(rest)
+        count, _, option = rest.partition(" ")
+        if word == "start" and count.isdecimal():
+            number = int(count)
 
             def emit(turn_number=number, **event) -> None:
                 write({"turn": turn_number, **event})
 
-            current = asyncio.create_task(turn(emit, transcribe, open_microphone))
+            current = asyncio.create_task(turn(emit, transcribe, open_microphone, option == "keep"))
     await stop()
 
 

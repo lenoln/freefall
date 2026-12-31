@@ -16,7 +16,8 @@ internal sealed partial class Freefall
         public Action completed;
         public Action<string> recognized;
         public void Read(string text, Action finished) { spoken = text; completed = finished; }
-        public void StartDictation(Action<string> progress, Action<string> finished) { recognized = finished; }
+        public bool kept;
+        public void StartDictation(Action<string> progress, Action<string> finished, bool keep) { recognized = finished; kept = keep; }
         public string Problem { get { return null; } }
         public void Warm() {}
         public void StopReading() { spoken = null; }
@@ -152,7 +153,12 @@ internal sealed partial class Freefall
             input.SelectedIndex = 1;
             continuous.Checked = true;
             agree.Checked = true;
+            if (!details.Text.Contains("fica ligado")) throw new Exception("Open microphone not explained");
             Authorize();
+            if (!mic.kept) throw new Exception("Microphone closes in silence");
+            mic.recognized("");
+            if (phase != Phase.Resuming) throw new Exception("Silence ended the session");
+            await Task.Delay(1300);
             foreach (bool yes in new[] { true, false }) {
                 mic.recognized(Smoke.Example);
                 Submit();
@@ -163,12 +169,11 @@ internal sealed partial class Freefall
                     !mic.spoken.Contains(yes ? "Notas apagadas" : "Você negou a ação"))
                     throw new Exception("Spoken result: " + phase + " / " + mic.spoken);
                 mic.completed();
-                if (phase != (yes ? Phase.Resuming : Phase.Ready)) throw new Exception("After an action: " + phase);
+                if (phase != Phase.Resuming) throw new Exception("After an action: " + phase);
                 await Task.Delay(1300);
-                if (yes && phase != Phase.Listening) throw new Exception("Next spoken task");
+                if (phase != Phase.Listening) throw new Exception("Next spoken task");
             }
             // Ctrl + Alt + V stops a running task, and the panel comes back.
-            Toggle();
             mic.recognized("wait");
             Submit();
             await Task.Delay(500);

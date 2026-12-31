@@ -251,7 +251,7 @@ internal sealed partial class Freefall
         // this conversation out of the way. In a voice session it is hidden.
         bool aside = voice == null && (real || target.name == null);
         string result = "A execução terminou sem resposta.";
-        bool success = false;
+        bool success = false, halted = false;
         string refused = null;
         var original = WindowState;
         using (var p = new Process()) {
@@ -287,6 +287,7 @@ internal sealed partial class Freefall
                 await Task.Run(() => p.WaitForExit());
                 if (IsDisposed) return;
                 string log = output.ToString();
+                halted = Interrupted(log);
                 success = !cancelled && p.ExitCode == 0 && !Interrupted(log);
                 result = cancelled ? "Execução interrompida. O que já foi feito não é desfeito."
                     : ActionAnswer(log, errors, p.ExitCode, refused);
@@ -302,6 +303,7 @@ internal sealed partial class Freefall
                     if (aside) WindowState = original;
                     // Still in actions: the next task must not go out as a chat.
                     // Text read from the screen: marked as such for later questions.
+                    if (voice != null) voice.Halted = cancelled || halted;
                     Record(question, result, success, true, voice);
                     RefreshProvider();
                     if (voice == null) Activate();

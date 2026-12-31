@@ -285,7 +285,7 @@ internal sealed partial class Freefall
     interface ISpeech : IDisposable
     {
         void Read(string text, Action finished);
-        void StartDictation(Action<string> progress, Action<string> finished);
+        void StartDictation(Action<string> progress, Action<string> finished, bool keep = false);
         string Problem { get; }
         void Warm();
         void StopReading();
@@ -342,9 +342,9 @@ internal sealed partial class Freefall
             reader.SpeakAsync(text);
         }
 
-        public void StartDictation(Action<string> progress, Action<string> finished)
+        public void StartDictation(Action<string> progress, Action<string> finished, bool keep)
         {
-            if (local != null) { local.Start(progress, finished); return; }
+            if (local != null) { local.Start(progress, finished, keep); return; }
             RecognizerInfo pick = null;
             foreach (var info in SpeechRecognitionEngine.InstalledRecognizers()) {
                 if (info.Culture.TwoLetterISOLanguageName != "pt") continue;

@@ -153,6 +153,7 @@ internal sealed partial class Freefall
                 "Microfone local • reconhecedor antigo do Windows");
             input.SelectedIndex = owner.LocalVoiceReady ? 1 : 0;
             Add(continuous, "Conversa contínua • voltar a ouvir após cada resposta", 18, 130, 448, 36);
+            continuous.Checked = Acting && owner.LocalVoiceReady;
             continuous.CheckedChanged += delegate { ExplainSession(); };
             Add(details, "", 18, 174, 448, 154);
             details.ForeColor = Mist;
@@ -174,7 +175,11 @@ internal sealed partial class Freefall
                 button.ForeColor = Color.White;
             }
             action.Enabled = false;
-            source.SelectedIndexChanged += delegate { ExplainSession(); };
+            source.SelectedIndexChanged += delegate {
+                // Made for this: turn the microphone on once and keep asking.
+                continuous.Checked = Acting && host.LocalVoiceReady;
+                ExplainSession();
+            };
             input.SelectedIndexChanged += delegate { ExplainSession(); };
             agree.CheckedChanged += delegate { action.Enabled = agree.Checked; };
             action.Click += delegate { if (phase == Phase.Setup) Authorize(); else Toggle(); };
@@ -210,6 +215,14 @@ internal sealed partial class Freefall
         // Does what is said, instead of only talking about it.
         bool Acting { get { return source.SelectedIndex == 0; } }
 
+        // One task after the other without a click: the microphone goes back on
+        // after each one, also when nobody spoke or a task failed, until the
+        // person pauses, presses Esc twice or ends the session.
+        bool KeepsListening { get { return Acting && continuous.Checked && (phase == Phase.Setup ? input.SelectedIndex == 1 : local); } }
+
+        // The person stopped the last task: the microphone waits for them.
+        public bool Halted;
+
         void ExplainSession()
         {
             agree.Checked = false;
@@ -218,6 +231,8 @@ internal sealed partial class Freefall
             agree.Text = Acting ? host.VoiceConsent() : source.SelectedIndex == 1 ?
                 "Autorizo o envio automático das perguntas e até seis trocas anteriores ao OpenRouter nesta sessão." :
                 "Autorizo o envio automático de uma foto do monitor escolhido e da pergunta ao OpenRouter a cada envio, sem prévia, até encerrar.";
+            continuous.Text = Acting ? "Ficar ouvindo • executa um pedido depois do outro, sem clicar" :
+                "Conversa contínua • voltar a ouvir após cada resposta";
             agree.Text = agree.Text.Replace("OpenRouter", host.prefs.Server);
             if (host.prefs.Wake) status.Text = "Inicie cada frase com “Freefall”";
             if (blocked != null) { details.Text = blocked; return; }
@@ -225,8 +240,9 @@ internal sealed partial class Freefall
                 "Use Win + H. A Microsoft pode receber áudio. Qualquer texto digitado, colado ou ditado será enviado após 3 segundos sem edição. Pare o ditado pelo Windows." :
                 (host.LocalVoiceReady ? "O áudio é transcrito neste computador e não é gravado." :
                     "Para usar a voz local, baixe em IA e configurações, na aba Voz e jogo.") +
-                " O microfone ouve uma frase por pergunta e aguarda 3 segundos antes do envio.") +
-                (continuous.Checked ? (input.SelectedIndex == 0 ?
+                (KeepsListening ? " O microfone fica ligado até você pausar ou encerrar, e qualquer fala que ele ouvir pode virar uma ação." :
+                    " O microfone ouve uma frase por pergunta e aguarda 3 segundos antes do envio.")) +
+                (KeepsListening ? "" : continuous.Checked ? (input.SelectedIndex == 0 ?
                     " O Freefall acionará Win + H no campo em foco ao iniciar e após a leitura." :
                     " O microfone será reativado automaticamente após cada leitura.") : "") +
                 (Acting ? " Ações arriscadas pedem confirmação na tela. Para parar, aperte Esc duas vezes." : "") +
@@ -309,8 +325,13 @@ internal sealed partial class Freefall
         {
             if (generation != turn || phase != Phase.Speaking) return;
             if (!continuous.Checked || !resume) { Ready("Pronto para outra pergunta"); return; }
+            Again("Retomando em 1 s • Esc encerra a sessão");
+        }
+
+        void Again(string text)
+        {
             phase = Phase.Resuming;
-            status.Text = "Retomando em 1 s • Esc encerra a sessão";
+            status.Text = text;
             action.Text = "Pausar";
             elapsed.Restart();
             timer.Start();
@@ -347,12 +368,13 @@ internal sealed partial class Freefall
                 }, delegate(string text) {
                     if (generation != turn || phase != Phase.Listening) return;
                     if (String.IsNullOrWhiteSpace(text)) {
+                        if (KeepsListening && host.speech.Problem == null) { Again("Ouvindo…"); return; }
                         Ready(host.speech.Problem ?? "Não ouvi a pergunta. Tente de novo.");
                         return;
                     }
                     words.Text = text;
                     Changed();
-                });
+                }, KeepsListening);
             } catch {
                 Ready("Ditado local indisponível. Use Win + H.");
                 words.Text = "Encerre a sessão e selecione Win + H na próxima abertura.";
@@ -374,7 +396,7 @@ internal sealed partial class Freefall
                 return;
             }
             if (phase == Phase.Listening) {
-                if (elapsed.ElapsedMilliseconds >= 60000) { CancelTurn(); return; }
+                if (elapsed.ElapsedMilliseconds >= 60000 && !KeepsListening) { CancelTurn(); return; }
                 if (startPending && elapsed.ElapsedMilliseconds >= 450) {
                     startPending = false;
                     if (!launchDictation()) { Ready("Pausado • selecione Nova pergunta"); return; }
@@ -389,7 +411,7 @@ internal sealed partial class Freefall
                 return;
             }
             if (phase != Phase.Waiting) return;
-            int remaining = DelayMs / 1000 - (int)(elapsed.ElapsedMilliseconds / 1000);
+            int remaining = (int)Math.Ceiling(((KeepsListening ? DelayMs / 2 : DelayMs) - elapsed.ElapsedMilliseconds) / 1000.0);
             if (remaining > 0) {
                 status.Text = (Acting ? "Execução em " : "Envio em ") + remaining + " s • Esc encerra a sessão";
                 return;
@@ -404,12 +426,14 @@ internal sealed partial class Freefall
             if (host.prefs.Wake) {
                 text = WakeQuestion(text);
                 if (text.Length == 0) {
+                    if (KeepsListening) { Again("Comece com “Freefall”. Nada foi executado."); return; }
                     Ready("Diga Freefall antes da pergunta. Nada enviado.");
                     return;
                 }
             }
             if (text.Length == 0 || text.Length > 4000) { Ready("Confira o tamanho da pergunta."); return; }
             int turn = generation;
+            Halted = false;
             phase = Phase.Sending;
             timer.Stop();
             words.ReadOnly = true;
@@ -473,7 +497,9 @@ internal sealed partial class Freefall
             Back();
             words.Text = answer;
             // Eyes are on the other window: what stopped an action is read too,
-            // but the microphone stays off until the person asks again.
+            // but only "Ficar ouvindo" turns the microphone on again after it.
+            bool resume = ok || KeepsListening && !Halted;
+            if (!read && KeepsListening && resume) { Again("Retomando em 1 s • veja o texto"); return; }
             if (!ok && !Acting || !read) { Ready(ok ? "Resposta pronta" : "Confira o aviso abaixo"); return; }
             phase = Phase.Speaking;
             status.ForeColor = Color.Aquamarine;
@@ -490,10 +516,11 @@ internal sealed partial class Freefall
             try {
                 if (host.speech == null) host.speech = host.CreateSpeech();
                 host.speech.Read(Regex.Replace(answer, @"[`*#]", ""), delegate {
-                    PlaybackEnded(turn, ok);
+                    PlaybackEnded(turn, resume);
                 });
             } catch {
                 read = false;
+                if (KeepsListening && resume) { Again("Voz em português indisponível • veja o texto"); return; }
                 Ready("Voz em português indisponível • veja o texto");
             }
         }

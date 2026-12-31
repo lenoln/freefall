@@ -328,16 +328,19 @@ Fale um pedido, e o Freefall usa o mouse e o teclado para fazer.
 
 1. Abra o **Modo de voz** (Ctrl + Alt + V) ou, com **Executar ações** marcado,
    clique em **Falar e executar**. Deixe **Executar o que eu pedir**.
-2. Escolha a entrada de voz: **Voz local**, se você já baixou o modelo, ou
-   **Win + H**. Marque **Conversa contínua** para ele voltar a ouvir depois de
-   cada tarefa concluída.
+2. Com a **Voz local** baixada, **Ficar ouvindo** já vem marcado: o microfone
+   fica ligado e o Freefall executa um pedido depois do outro, sem clicar.
+   Qualquer fala que ele ouvir pode virar uma ação. Para filtrar, marque
+   **Exigir “Freefall”** em **IA e configurações → Voz e jogo**. Com **Win + H**
+   o microfone é do Windows, que não avisa quando para de ouvir.
 3. Leia e marque a autorização, que vale até encerrar a sessão, e clique em
    **Iniciar**.
 4. Fale, por exemplo, "Abra o Bloco de Notas e escreva uma lista de compras".
-   Depois de 3 segundos a janela some, o Freefall age na tela, volta e lê o
-   resultado em voz alta.
+   Logo depois a janela some, o Freefall age na tela, volta, lê o resultado em
+   voz alta e espera o próximo pedido.
 
-**Para parar, aperte Esc duas vezes.** Ctrl + Alt + V também para. Se você usar
+**Para parar, aperte Esc duas vezes.** Ctrl + Alt + V também para. O microfone
+então fica desligado até você apertar Ctrl + Alt + V de novo. Se você usar
 o mouse ou o teclado enquanto ele executa um comando, a tarefa para e o controle
 volta para você. O que já foi feito não é desfeito.
 
