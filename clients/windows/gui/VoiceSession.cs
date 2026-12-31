@@ -43,10 +43,6 @@ internal sealed partial class Freefall
     void StartSession()
     {
         if (!prefs.Valid() || session != null || active != null || recording || reviewing || !Enabled) return;
-        if (act.Checked) {
-            tell("O modo de voz só conversa e não executa ações. Para falar uma ação, clique no campo de texto, use Win + H ou Ditar e depois clique em Executar.", false);
-            return;
-        }
         if (task.TextLength > 0) {
             MessageBox.Show(this, "Envie ou limpe a mensagem atual antes de iniciar o modo de voz.");
             return;
@@ -76,13 +72,34 @@ internal sealed partial class Freefall
         panel.Show();
     }
 
+    // Voice acts where "Executar ações" points to when it is on, else in any
+    // app with the mouse and the keyboard.
+    string VoiceWay()
+    {
+        bool chosen = act.Checked && SelectedTarget() != null;
+        return (!act.Checked || RealInput ? "mouse e teclado" : "em segundo plano") +
+            (chosen && SelectedTarget().name != null ? " • só " + SelectedTarget().name : "");
+    }
+
+    string VoiceConsent()
+    {
+        string one = act.Checked && SelectedTarget() != null ? SelectedTarget().name : null;
+        return "Autorizo o Freefall a " + (!act.Checked || RealInput ? "usar o mouse e o teclado" : "agir em segundo plano") +
+            " para fazer o que eu disser nesta sessão, compartilhando " +
+            (one == null ? "a tela inteira" : "só as janelas de " + one) + ", o pedido e até seis pedidos anteriores desta sessão com o modelo.";
+    }
+
     sealed partial class VoicePanel : Form
     {
         enum Phase { Setup, Ready, Listening, Waiting, Sending, Speaking, Resuming, Closed }
         readonly Freefall host;
         Func<string, Bitmap> captureImage = Snapshot;
         Func<byte[], VoicePanel, string, System.Threading.Tasks.Task> transmit;
+        Func<string, VoicePanel, System.Threading.Tasks.Task> perform;
         const int DelayMs = 3000;
+        // Windows dictation tells nobody that it failed: say so after this long.
+        int SilentMs = 15000;
+        bool warned;
         readonly Label status = new Label(), details = new Label();
         readonly ComboBox source = new ComboBox(), input = new ComboBox();
         readonly TextBox words = new TextBox();
@@ -93,6 +110,7 @@ internal sealed partial class Freefall
         int generation;
         MonitorChoice target;
         bool local, startPending;
+        string asking;
         readonly CheckBox continuous = new CheckBox();
         Func<bool> launchDictation;
         bool read = true;
@@ -104,7 +122,8 @@ internal sealed partial class Freefall
             host = owner;
             launchDictation = LaunchWindowsDictation;
             transmit = owner.Chat;
-            Text = "Freefall PT 2.8   •   Voz";
+            perform = owner.Act;
+            Text = "Freefall PT 2.9.2   •   Voz";
             Font = owner.Font;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -119,14 +138,15 @@ internal sealed partial class Freefall
             Add(source, "", 18, 52, 448, 30);
             source.DropDownStyle = input.DropDownStyle = ComboBoxStyle.DropDownList;
             source.AccessibleName = "Compartilhamento";
-            source.Items.Add("Só texto • sem captura");
+            source.Items.Add("Executar o que eu pedir • " + owner.VoiceWay());
+            source.Items.Add("Só conversar • texto, sem captura");
             foreach (Screen display in Screen.AllScreens) {
                 var choice = new MonitorChoice(display.DeviceName, display.Primary);
                 source.Items.Add(choice);
                 if (owner.screen.Checked && (owner.SelectedMonitor() == null ? display.Primary :
                     owner.SelectedMonitor().device == display.DeviceName)) source.SelectedItem = choice;
             }
-            if (source.SelectedIndex < 0) source.SelectedIndex = 0;
+            if (source.SelectedIndex < 0) source.SelectedIndex = owner.act.Checked || owner.ModelBlock() == null ? 0 : 1;
             Add(input, "", 18, 94, 448, 30);
             input.AccessibleName = "Entrada de voz";
             input.Items.Add("Win + H • ditado do Windows");
@@ -134,6 +154,7 @@ internal sealed partial class Freefall
                 "Microfone local • reconhecedor antigo do Windows");
             input.SelectedIndex = owner.LocalVoiceReady ? 1 : 0;
             Add(continuous, "Conversa contínua • voltar a ouvir após cada resposta", 18, 130, 448, 36);
+            continuous.Checked = Acting && owner.LocalVoiceReady;
             continuous.CheckedChanged += delegate { ExplainSession(); };
             Add(details, "", 18, 174, 448, 154);
             details.ForeColor = Mist;
@@ -155,7 +176,11 @@ internal sealed partial class Freefall
                 button.ForeColor = Color.White;
             }
             action.Enabled = false;
-            source.SelectedIndexChanged += delegate { ExplainSession(); };
+            source.SelectedIndexChanged += delegate {
+                // Made for this: turn the microphone on once and keep asking.
+                continuous.Checked = Acting && host.LocalVoiceReady;
+                ExplainSession();
+            };
             input.SelectedIndexChanged += delegate { ExplainSession(); };
             agree.CheckedChanged += delegate { action.Enabled = agree.Checked; };
             action.Click += delegate { if (phase == Phase.Setup) Authorize(); else Toggle(); };
@@ -188,22 +213,48 @@ internal sealed partial class Freefall
             base.WndProc(ref m);
         }
 
+        // Does what is said, instead of only talking about it.
+        bool Acting { get { return source.SelectedIndex == 0; } }
+
+        // One task after the other without a click: the microphone goes back on
+        // after each one, also when nobody spoke or a task failed, until the
+        // person pauses, presses Esc twice or ends the session.
+        bool KeepsListening { get { return Acting && continuous.Checked && (phase == Phase.Setup ? input.SelectedIndex == 1 : local); } }
+
+        // The person stopped the last task: the microphone waits for them.
+        public bool Halted;
+
+        // This session's tasks and how they ended, for the next one. Only here.
+        public readonly System.Collections.Generic.List<EarlierTask> Earlier = new System.Collections.Generic.List<EarlierTask>();
+
+        // The local microphone can take a spoken answer.
+        public bool Hears { get { return local && host.LocalVoiceReady; } }
+
         void ExplainSession()
         {
             agree.Checked = false;
-            agree.Text = source.SelectedIndex == 0 ?
+            string blocked = Acting ? host.ModelBlock() : null;
+            agree.Enabled = blocked == null;
+            agree.Text = Acting ? host.VoiceConsent() : source.SelectedIndex == 1 ?
                 "Autorizo o envio automático das perguntas e até seis trocas anteriores ao OpenRouter nesta sessão." :
                 "Autorizo o envio automático de uma foto do monitor escolhido e da pergunta ao OpenRouter a cada envio, sem prévia, até encerrar.";
+            continuous.Text = Acting ? "Ficar ouvindo • executa um pedido depois do outro, sem clicar" :
+                "Conversa contínua • voltar a ouvir após cada resposta";
             agree.Text = agree.Text.Replace("OpenRouter", host.prefs.Server);
             if (host.prefs.Wake) status.Text = "Inicie cada frase com “Freefall”";
+            if (blocked != null) { details.Text = blocked; return; }
             details.Text = (input.SelectedIndex == 0 ?
                 "Use Win + H. A Microsoft pode receber áudio. Qualquer texto digitado, colado ou ditado será enviado após 3 segundos sem edição. Pare o ditado pelo Windows." :
                 (host.LocalVoiceReady ? "O áudio é transcrito neste computador e não é gravado." :
                     "Para usar a voz local, baixe em IA e configurações, na aba Voz e jogo.") +
-                " O microfone ouve uma frase por pergunta e aguarda 3 segundos antes do envio.") +
-                (continuous.Checked ? (input.SelectedIndex == 0 ?
+                (KeepsListening ? " O microfone fica ligado até você pausar ou encerrar, e qualquer fala que ele ouvir pode virar uma ação." :
+                    " O microfone ouve uma frase por pergunta e aguarda 3 segundos antes do envio.")) +
+                (KeepsListening ? "" : continuous.Checked ? (input.SelectedIndex == 0 ?
                     " O Freefall acionará Win + H no campo em foco ao iniciar e após a leitura." :
                     " O microfone será reativado automaticamente após cada leitura.") : "") +
+                (Acting ? (input.SelectedIndex == 1 && host.LocalVoiceReady ?
+                    " Ações arriscadas pedem um clique; enviar mensagem também aceita “aprovar” falado. Para parar" :
+                    " Ações arriscadas pedem confirmação na tela. Para parar") + ", aperte Esc duas vezes." : "") +
                 " As respostas serão lidas em voz alta. Pode haver cobrança." +
                 (host.save.Checked ? " O histórico local guarda o texto." : " Conversa temporária.");
         }
@@ -223,10 +274,15 @@ internal sealed partial class Freefall
             ClientSize = new Size(484, 268);
             var area = Screen.FromControl(this).WorkingArea;
             Location = new Point(area.Right - Width - 20, area.Top + 24);
-            details.Text = target == null ? "Somente texto • sem captura" : "Foto automática por envio • " + target.device;
             if (host.prefs.Wake) keyLabel.Text = "Comece com “Freefall” • Esc para sair";
             phase = Phase.Ready;
             Toggle();
+        }
+
+        string Scope()
+        {
+            return Acting ? "Executa o que você pedir • " + host.VoiceWay() :
+                target == null ? "Somente texto • sem captura" : "Foto automática por envio • " + target.device;
         }
 
         public void Toggle()
@@ -260,8 +316,6 @@ internal sealed partial class Freefall
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         static extern uint SendInput(uint count, KeyboardInput[] inputs, int size);
         [System.Runtime.InteropServices.DllImport("user32.dll")]
-        static extern IntPtr GetForegroundWindow();
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
         static extern short GetAsyncKeyState(int key);
 
         bool LaunchWindowsDictation()
@@ -276,12 +330,17 @@ internal sealed partial class Freefall
             return SendInput(4, keys, 40) == 4;
         }
 
-        void PlaybackEnded(int turn)
+        void PlaybackEnded(int turn, bool resume = true)
         {
             if (generation != turn || phase != Phase.Speaking) return;
-            if (!continuous.Checked) { Ready("Pronto para outra pergunta"); return; }
+            if (!continuous.Checked || !resume) { Ready("Pronto para outra pergunta"); return; }
+            Again("Retomando em 1 s • Esc encerra a sessão");
+        }
+
+        void Again(string text)
+        {
             phase = Phase.Resuming;
-            status.Text = "Retomando em 1 s • Esc encerra a sessão";
+            status.Text = text;
             action.Text = "Pausar";
             elapsed.Restart();
             timer.Start();
@@ -296,6 +355,8 @@ internal sealed partial class Freefall
             }
             int turn = ++generation;
             words.Clear();
+            warned = false;
+            details.Text = Scope();
             phase = Phase.Listening;
             action.Text = continuous.Checked ? "Pausar" : "Cancelar pergunta";
             words.ReadOnly = local;
@@ -316,12 +377,13 @@ internal sealed partial class Freefall
                 }, delegate(string text) {
                     if (generation != turn || phase != Phase.Listening) return;
                     if (String.IsNullOrWhiteSpace(text)) {
+                        if (KeepsListening && host.speech.Problem == null) { Again("Ouvindo…"); return; }
                         Ready(host.speech.Problem ?? "Não ouvi a pergunta. Tente de novo.");
                         return;
                     }
                     words.Text = text;
                     Changed();
-                });
+                }, KeepsListening);
             } catch {
                 Ready("Ditado local indisponível. Use Win + H.");
                 words.Text = "Encerre a sessão e selecione Win + H na próxima abertura.";
@@ -343,18 +405,24 @@ internal sealed partial class Freefall
                 return;
             }
             if (phase == Phase.Listening) {
-                if (elapsed.ElapsedMilliseconds >= 60000) { CancelTurn(); return; }
+                if (elapsed.ElapsedMilliseconds >= 60000 && !KeepsListening) { CancelTurn(); return; }
                 if (startPending && elapsed.ElapsedMilliseconds >= 450) {
                     startPending = false;
                     if (!launchDictation()) { Ready("Pausado • selecione Nova pergunta"); return; }
                     status.Text = "Win + H solicitado • confira o microfone";
                 }
+                if (!local && elapsed.ElapsedMilliseconds >= SilentMs && words.TextLength == 0 && !warned) {
+                    warned = true;
+                    status.Text = "O Windows não escreveu nada até agora";
+                    details.Text = host.LocalVoiceReady ? "Encerre a sessão e escolha Voz local na próxima, em vez de Win + H." :
+                        "Teste o Win + H no Bloco de Notas ou baixe a voz local em IA e configurações, na aba Voz e jogo.";
+                }
                 return;
             }
             if (phase != Phase.Waiting) return;
-            int remaining = DelayMs / 1000 - (int)(elapsed.ElapsedMilliseconds / 1000);
+            int remaining = (int)Math.Ceiling(((KeepsListening ? DelayMs / 2 : DelayMs) - elapsed.ElapsedMilliseconds) / 1000.0);
             if (remaining > 0) {
-                status.Text = "Envio em " + remaining + " s • Esc encerra a sessão";
+                status.Text = (Acting ? "Execução em " : "Envio em ") + remaining + " s • Esc encerra a sessão";
                 return;
             }
             Submit();
@@ -367,16 +435,28 @@ internal sealed partial class Freefall
             if (host.prefs.Wake) {
                 text = WakeQuestion(text);
                 if (text.Length == 0) {
+                    if (KeepsListening) { Again("Comece com “Freefall”. Nada foi executado."); return; }
                     Ready("Diga Freefall antes da pergunta. Nada enviado.");
                     return;
                 }
             }
             if (text.Length == 0 || text.Length > 4000) { Ready("Confira o tamanho da pergunta."); return; }
             int turn = generation;
+            Halted = false;
             phase = Phase.Sending;
             timer.Stop();
             words.ReadOnly = true;
             action.Focus();
+            if (Acting) {
+                // Out of the way of the pointer and of the shared screen.
+                status.Text = "Executando…";
+                Hide();
+                asking = text;
+                try { await perform(text, this); }
+                finally { Back(); }
+                if (phase == Phase.Sending) Ready("Nada foi executado. Tente de novo.");
+                return;
+            }
             status.Text = target == null ? "Enviando texto…" : "● Capturando " + target.device;
             byte[] photo = null;
             if (target != null) {
@@ -397,6 +477,16 @@ internal sealed partial class Freefall
             await transmit(photo, this, text);
         }
 
+        // The task ended, however it did: the person sees the panel again.
+        void Back()
+        {
+            if (phase == Phase.Closed || IsDisposed || Visible) return;
+            Show();
+            Activate();
+        }
+
+        public bool CanAct { get { return phase == Phase.Sending && Acting; } }
+
         public bool CanSend(bool withPhoto)
         {
             return phase == Phase.Sending && Visible && (target != null) == withPhoto;
@@ -414,8 +504,17 @@ internal sealed partial class Freefall
         public void Result(string answer, bool ok)
         {
             if (phase != Phase.Sending) return;
+            if (Acting) {
+                Earlier.Add(new EarlierTask { request = Clip(asking ?? "", 1000), result = Clip(answer, 1000) });
+                if (Earlier.Count > 6) Earlier.RemoveAt(0);
+            }
+            Back();
             words.Text = answer;
-            if (!ok || !read) { Ready(ok ? "Resposta pronta" : "Confira o aviso abaixo"); return; }
+            // Eyes are on the other window: what stopped an action is read too,
+            // but only "Ficar ouvindo" turns the microphone on again after it.
+            bool resume = ok || KeepsListening && !Halted;
+            if (!read && KeepsListening && resume) { Again("Retomando em 1 s • veja o texto"); return; }
+            if (!ok && !Acting || !read) { Ready(ok ? "Resposta pronta" : "Confira o aviso abaixo"); return; }
             phase = Phase.Speaking;
             status.ForeColor = Color.Aquamarine;
             status.Text = "Lendo a resposta";
@@ -431,10 +530,11 @@ internal sealed partial class Freefall
             try {
                 if (host.speech == null) host.speech = host.CreateSpeech();
                 host.speech.Read(Regex.Replace(answer, @"[`*#]", ""), delegate {
-                    PlaybackEnded(turn);
+                    PlaybackEnded(turn, resume);
                 });
             } catch {
                 read = false;
+                if (KeepsListening && resume) { Again("Voz em português indisponível • veja o texto"); return; }
                 Ready("Voz em português indisponível • veja o texto");
             }
         }

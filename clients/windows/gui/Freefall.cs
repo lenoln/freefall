@@ -39,7 +39,7 @@ internal sealed partial class Freefall : Form
     readonly Button reset = new Button();
     readonly CheckBox screen = new CheckBox();
     readonly List<Message> history = new List<Message>();
-    const string Welcome = "Como posso ajudar?\n\nEscreva uma pergunta, marque Analisar tela para descrever o que está aberto ou Executar ações para agir em um aplicativo.";
+    const string Welcome = "Como posso ajudar?\n\nEscreva uma pergunta, marque Analisar tela para descrever o que está aberto ou Executar ações para usar o mouse e o teclado por você. Para falar o pedido, abra o Modo de voz.";
 
     public Freefall() : this(Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData), "FreefallPT", "Conversas")) {}
@@ -119,7 +119,7 @@ internal sealed partial class Freefall : Form
         var instructions = new StringBuilder(
             "Responda em português de forma direta e natural. Explique o que importa sem repetir listas, avisos ou ressalvas já dados. Só mencione limitações relevantes para a pergunta. A mensagem atual é de texto, sem uma nova captura. " +
             "Para perguntas sobre a tela atual que dependam de novas informações visuais, sugira Analisar tela. " +
-            "Você não age no computador nesta conversa. Se a pessoa pedir para abrir um programa ou executar algo, diga para marcar Executar ações abaixo da conversa. ");
+            "Você não age no computador nesta conversa. Se a pessoa pedir para abrir um programa ou executar algo, diga para marcar Executar ações abaixo da conversa ou, para falar o pedido, escolher Executar o que eu pedir no Modo de voz. ");
         var messages = new List<Message>();
         int capture = 0;
         foreach (Message prior in history) {

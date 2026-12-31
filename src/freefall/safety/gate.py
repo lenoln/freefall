@@ -1436,6 +1436,8 @@ WINDOWS_SEND_COMBOS = [{"control", "return"}, {"option", "s"}]
 # element (the table element of the last `focus #N` / `type #N`, and the
 # client's `ax_focus` report).
 FOCUS_KEYS = {"return", "space"}
+# Why a line that presses the focused element asks when nobody can name it.
+FOCUS_UNKNOWN = "the focused element is unknown"
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
 
 
@@ -1452,7 +1454,15 @@ SINGLE_LINE_ROLES = {"AXTextField", "AXSearchField", "AXComboBox", "field", "com
 # fields): Safari's and Firefox's identifiers, the Chromium browsers' name,
 # and Firefox's placeholder. Compared lowercase.
 ADDRESS_BAR_IDS = frozenset({"web_browser_address_and_search_field", "urlbar-input"})
-ADDRESS_BAR_NAMES = frozenset({"address and search bar", "search or enter address"})
+ADDRESS_BAR_NAMES = frozenset(
+    {
+        "address and search bar",
+        "search or enter address",
+        # The Chromium browsers' own name in Portuguese.
+        "barra de endereço e de pesquisa",
+        "barra de endereços e de pesquisa",
+    }
+)
 
 
 def presses_return(cmd: Command) -> bool:
@@ -2197,7 +2207,7 @@ class SafetyGate:
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
-                floor = "the focused element is unknown"
+                floor = FOCUS_UNKNOWN
             if not floor and presses_return(cmd):
                 # A known text field with focus is no reason to trust the
                 # score: Return in a chat composer sends, and a low score let
@@ -2214,7 +2224,7 @@ class SafetyGate:
             if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.
-                floor = "the focused element is unknown"
+                floor = FOCUS_UNKNOWN
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".

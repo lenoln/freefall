@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{AxAction, Input};
+use freefall_client_core::backend::{AxAction, Focus, Input};
 use freefall_client_core::draw::Under;
 use freefall_client_core::fakes::{self, FakeAudio, FakeHandles, FakeOverlay};
 use freefall_client_core::live::{CHUNK, Live};
@@ -866,6 +866,34 @@ fn a_full_screen_background_session_acts_only_on_the_app_it_opened() {
     assert_eq!(h.opened.borrow().len(), 4);
 }
 
+#[test]
+fn drive_opens_in_front_and_types_wherever_the_keys_go() {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-windows/0.3");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(T).unwrap();
+    let create = brain.expect("session.create");
+    assert_eq!(create["drive_consent"], json!(true));
+    assert!(create["capabilities"].as_array().unwrap().contains(&json!("open")));
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    *h.open_app.borrow_mut() = Some(APP);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c1", "open \"Notepad\""), cmd("c2", "type \"hi\"")]),
+    );
+    assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    assert_eq!(*h.fronted.borrow(), ["Notepad"]);
+    // Not bound to the opened app (it is not even alive in the fake probe).
+    assert_eq!(r[1]["observed"]["via"], json!("hid-events"));
+}
+
 type Shown = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
 /// A session whose confirmations go to a parent program: what it was sent,
@@ -954,6 +982,45 @@ fn silence_esc_twice_and_a_gone_parent_deny() {
 }
 
 #[test]
+fn after_a_yes_in_drive_mode_the_action_waits_for_the_users_hand() {
+    use freefall_client_core::ask::Parent;
+    let mv = |t| UserEvent {
+        kind: UserEventKind::MouseMove,
+        tag: 0,
+        t,
+    };
+    let (mut c, mut brain, _) = drive_session();
+    let (tx, rx) = std::sync::mpsc::channel();
+    c.set_confirmer(Box::new(Parent::new(rx, Box::new(|_| {}))));
+    brain.say("confirm.request", risky("k1", 60.0));
+    c.pump(T).unwrap();
+    // The hand that clicked Aprovar still moves: no reply yet.
+    c.on_user_event(mv(1.0)).unwrap();
+    tx.send("k1 yes".into()).unwrap();
+    c.pump(Duration::from_millis(1)).unwrap();
+    c.pump(Duration::from_millis(1)).unwrap();
+    assert!(brain.idle(), "the hand is still on the mouse");
+    std::thread::sleep(Duration::from_millis(520));
+    c.pump(Duration::from_millis(1)).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    // Esc twice in that moment takes the yes back.
+    brain.say("confirm.request", risky("k2", 60.0));
+    c.pump(T).unwrap();
+    c.on_user_event(mv(3.0)).unwrap();
+    tx.send("k2 yes".into()).unwrap();
+    c.pump(Duration::from_millis(1)).unwrap();
+    c.on_user_event(esc(4.0)).unwrap();
+    assert_eq!(c.on_user_event(esc(4.2)).unwrap(), Decision::KillAll);
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k2", "approved": false})
+    );
+}
+
+#[test]
 fn client_state_never_names_another_app() {
     let (mut c, mut brain, _) = session(Mode::DryRun, true);
     let other = TargetBinding { pid: 7, start_time: 7 };
@@ -961,6 +1028,45 @@ fn client_state_never_names_another_app() {
     assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
+}
+
+#[test]
+fn a_drive_session_names_what_has_the_keyboard_after_the_last_command() {
+    let focus = |app| {
+        Some(Focus {
+            app,
+            role: "field".into(),
+            title: "Name".into(),
+            context: String::new(),
+        })
+    };
+    let other = TargetBinding { pid: 7, start_time: 7 };
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    *h.focus.borrow_mut() = focus(other);
+    c.report_focus().unwrap();
+    let state = brain.expect("client.state");
+    assert_eq!(state["ax_focus"], json!({"role": "field", "title": "Name"}));
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [{"cmd_id": "c1", "line": "say \"a\""}]}),
+    );
+    c.pump(T).unwrap();
+    brain.expect("computer.command.results");
+    c.report_focus().unwrap();
+    assert_eq!(brain.expect("client.state")["ax_focus"]["after_cmd"], json!("c1"));
+    // Unknown is said too, so an older report does not linger.
+    *h.focus.borrow_mut() = None;
+    c.report_focus().unwrap();
+    assert_eq!(brain.expect("client.state")["ax_focus"], Value::Null);
+
+    // A Private session never names another app's element.
+    let (mut c, mut brain, h) = session(Mode::Drive, true);
+    *h.focus.borrow_mut() = focus(other);
+    c.report_focus().unwrap();
+    assert_eq!(brain.expect("client.state")["ax_focus"], Value::Null);
+    *h.focus.borrow_mut() = focus(APP);
+    c.report_focus().unwrap();
+    assert_eq!(brain.expect("client.state")["ax_focus"]["title"], json!("Name"));
 }
 
 #[test]

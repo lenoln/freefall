@@ -32,7 +32,7 @@ internal sealed partial class Freefall
 
     void LayoutChat()
     {
-        Text = "Freefall PT 2.8";
+        Text = "Freefall PT 2.9.2";
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10);
         AutoScaleDimensions = new SizeF(96, 96);
@@ -47,7 +47,7 @@ internal sealed partial class Freefall
         var logo = new Label { Font = new Font("Segoe UI", 18, FontStyle.Bold) };
         Place(logo, "Freefall", 20, 16, 126, 42);
         var version = new Label { ForeColor = Mist };
-        Place(version, "PT 2.8", 151, 27, 72, 26);
+        Place(version, "PT 2.9.2", 151, 27, 72, 26);
         Place(reset, "+   Nova conversa", 16, 74, 196, 42);
         var section = new Label { ForeColor = Mist, Font = tag };
         Place(section, "CONVERSAS SALVAS", 20, 222, 198, 26);
@@ -358,7 +358,7 @@ internal sealed partial class Freefall
         changing = false;
         ResetView();
         WriteRun("Como posso ajudar?\n\n", heading, Ink);
-        WriteRun("Escreva uma pergunta, marque Analisar tela para descrever o que está aberto ou Executar ações para agir em um aplicativo.", bodyFont, Ink);
+        WriteRun(Welcome.Substring(Welcome.IndexOf("\n\n") + 2), bodyFont, Ink);
         StorageLabel();
         UpdateButtons();
     }

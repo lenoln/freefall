@@ -39,6 +39,7 @@ pub mod winlist;
 pub mod win;
 
 use freefall_client_core::fakes;
+use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
 pub const CLIENT_NAME: &str = concat!(
@@ -59,8 +60,12 @@ pub fn disclosure(a: &Args) -> String {
         Some(_) => format!("your microphone and {what}"),
         None => what,
     };
+    let hands = match a.mode {
+        Mode::Drive => " It moves your real pointer and types with your real keyboard: using either yourself stops it.",
+        _ => "",
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Freefall is sharing {what} with the brain at {} until this run ends.{hands} \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
          Esc twice may not reach Freefall while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
@@ -145,7 +150,7 @@ pub fn explain(error: String) -> String {
 fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let backends = win::backends(target, a.mode == Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let (gate, confirm) = runner::questions(a);
     let hooks = RunHooks {

@@ -43,10 +43,10 @@ the question.
 A risky action (a send, a delete, a purchase) needs the user's yes. A run in a
 terminal has nobody to ask and denies it. With `--ask-parent` the program that
 started the client asks, as Freefall PT does: the client prints
-`ask: {"id":..,"kind":"consent"|"confirm","text":..,"seconds":..}` on stdout,
+`ask: {"id":..,"kind":"drive"|"consent"|"confirm","text":..,"seconds":..}` on stdout,
 reads `ID yes` or `ID no` on stdin and prints `ask-closed: ID` when the
 question is over. Only a `yes` for the open question approves. Silence (45 s
-for an action, 120 s for the recipients), a closed stdin and Esc twice deny.
+for an action, 120 s for the recipients and for Drive), a closed stdin and Esc twice deny.
 
 `--live PROVIDER` starts a spoken conversation instead of one request: the
 microphone and the screen stream to that live model until you press Esc twice
@@ -90,7 +90,7 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Act, drive | `SendInput`, every record tagged `EVENT_TAG` in `dwExtraInfo`; typed text goes one character per call with a 15 ms pause at every length (one burst lost and repeated characters in Windows 11 Notepad, and squeezing long lines down to 6 ms still corrupted 2,000-character runs, public #939); the brain refuses a Drive `type` line over 1,000 characters (about 15 s) and tells the model to split it; before each character after the first, a user key or button press, a scroll, lost hooks, a held modifier or another window in front stops the line and lets go of held keys; refused while the user holds left or right Shift, Ctrl, Alt or Win (keys the agent holds itself are left out); in Private mode every point and press must be on the target's window and keys go out only while it is in front; punctuation through `VkKeyScanExW` on the foreground layout | `keys.rs` (`drive`, `pace_typing`, `modifier_guard`, `require_on_target`) |
 | Drawing | one layered, topmost, no-activate window per drawing (`UpdateLayeredWindow`), painted with Direct2D and DirectWrite on its own thread; clicks pass through it except on the ink, label or card, and always in Drive mode. Before anything is drawn, `FindAllBuildCache` for `IsPassword` reads only the frames of password fields in the windows under it (in Private mode only the bound app's); a field there, or a window that cannot be read, refuses the drawing (`draw_secure_field`). Drawings follow their window (`DWMWA_EXTENDED_FRAME_BOUNDS`, 8 times a second) and their element | core `draw/` (placing, pictures, clicks, limits), `winlist.rs` (`under`) |
 | Live voice | WASAPI shared mode on the default communications devices, one thread each; Windows converts to and from 24 kHz mono PCM16 (`AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`). A microphone that is unplugged is replaced by the new default one, or ends the conversation. Esc twice, `--seconds`, an error and exit all close both devices | core `live.rs` (chunks, playback queue, transcript), `session.rs` (`start_live`, who may hear) |
-| Open an app, folder or link | `ShellExecuteEx` shown without activating it; the Start menu's apps from the shell's `AppsFolder`; the app's window is then found by its executable or package, and only it gets the input | `open.rs`: a path opens only an existing plain folder on a drive of this computer (never a file, a program or a network path), a link only http, https or a mail draft, and Freefall PT, Windows Terminal and the Store frame host are never acted in |
+| Open an app, folder or link | `ShellExecuteEx` shown without activating it (Drive: in front of the others); the Start menu's apps from the shell's `AppsFolder`; the app's window is then found by its executable or package, and only it gets the input | `open.rs`: a path opens only an existing plain folder on a drive of this computer (never a file, a program or a network path), a link only http, https or a mail draft, and Freefall PT, Windows Terminal and the Store frame host are never acted in |
 | Held keys and buttons | what the agent holds (`hold control`, `hold mouse`) is tracked and let go of on Esc twice, takeover, `release all`, a `SendInput` that Windows cuts short (including a character left half typed) and exit; `computer.input.nack` lists what was released | core `plan::Held`, `Input::release_all`; `keys.rs` |
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
 
@@ -104,11 +104,18 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+Drive mode uses the user's own mouse and keyboard, so `freefall-windows` runs
+`--mode drive` only with `--ask-parent`: the program that started it answers a
+question of kind `drive` on every run, `--yes` does not cover it, and the brain
+must be the one that program started. Without `--private` it reaches every app
+(there is no `--any-app` to add), except the window that shows the agent's
+questions: no click or key goes to it. `open` brings the app to the front. Each
+0.3 s the client reports which element has the keyboard (role, name and the
+dialog around it, never a value, nothing for a password field), so the safety
+gate knows whether a Space or a Return lands in a text field or on a button.
+After a yes, the action waits until the user's hand is off the mouse. The user's
+own input while a command runs stops the task. Tested with fakes on any OS and,
+on the Windows runner's desktop, by `tests/e2e_windows.rs`.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
@@ -315,37 +322,67 @@ Abra **Freefall PT** pelo menu Iniciar. A versão avulsa do executável usa a
 instalação existente em `C:\Program Files\Freefall` e o .NET Framework 4.8.
 Feche o cliente original e a janela Freefall brain antes de começar.
 
-### Executar ações na versão 2.7.1
+### Pedir por voz na versão 2.9
 
-O Freefall pode agir de verdade em um aplicativo, em segundo plano, sem mover o
-seu ponteiro.
+Fale um pedido, e o Freefall usa o mouse e o teclado para fazer.
 
-1. Marque **Executar ações** e escolha onde agir. **Abrir o que for preciso**
-   compartilha a tela inteira e deixa o Freefall abrir aplicativos, pastas e
-   links. Um aplicativo da lista limita a captura e as ações às janelas dele.
+1. Abra o **Modo de voz** (Ctrl + Alt + V) ou, com **Executar ações** marcado,
+   clique em **Falar e executar**. Deixe **Executar o que eu pedir**.
+2. Com a **Voz local** baixada, **Ficar ouvindo** já vem marcado: o microfone
+   fica ligado e o Freefall executa um pedido depois do outro, sem clicar.
+   Qualquer fala que ele ouvir pode virar uma ação. Para filtrar, marque
+   **Exigir “Freefall”** em **IA e configurações → Voz e jogo**. Com **Win + H**
+   o microfone é do Windows, que não avisa quando para de ouvir.
+3. Leia e marque a autorização, que vale até encerrar a sessão, e clique em
+   **Iniciar**.
+4. Fale, por exemplo, "Abra o Bloco de Notas e escreva uma lista de compras".
+   Logo depois a janela some, o Freefall age na tela, volta, lê o resultado em
+   voz alta e espera o próximo pedido.
+
+Na mesma sessão, cada pedido leva até seis anteriores e seus resultados ao
+modelo, então dá para continuar: "sugira uma resposta", "digite, mas não
+envie", "deixa mais leve", "pode enviar". Essa lista some ao encerrar a sessão.
+
+Com a voz local, a janela que confirma o envio de uma mensagem também aceita
+**“aprovar”** ou **“negar”** falados. Outra voz perto do microfone também conta.
+Isso vale só para a tecla Enter em um campo identificado como de mensagem e
+para um botão chamado Enviar. Se o programa não informa esse nome, ou para
+apagar, comprar e tudo o mais, é preciso clicar.
+
+**Para parar, aperte Esc duas vezes.** Ctrl + Alt + V também para. O microfone
+então fica desligado até você apertar Ctrl + Alt + V de novo. Se você usar
+o mouse ou o teclado enquanto ele executa um comando, a tarefa para e o controle
+volta para você. O que já foi feito não é desfeito.
+
+O Win + H é do Windows e não avisa quando falha. Se nada for escrito, teste-o no
+Bloco de Notas ou baixe a voz local.
+
+### Executar ações
+
+1. Marque **Executar ações** e escolha como e onde agir. **Mouse e teclado** usa
+   os seus, como uma pessoa. **Em segundo plano** deixa os dois livres, mas
+   muitos programas não aceitam essa entrada, e atalhos com Ctrl, Alt ou Win não
+   funcionam. **Abrir o que for preciso** compartilha a tela inteira. Um
+   aplicativo da lista limita a captura e as ações às janelas dele.
 2. Escreva ou dite a tarefa, marque a autorização e clique em **Executar**. A
    autorização vale para uma execução e é desmarcada quando o texto muda. Sem
-   ela, o Freefall mostra a tarefa e pergunta antes de executar. Se faltar outra
-   coisa, uma mensagem diz o quê.
+   ela, o Freefall mostra a tarefa e pergunta antes de executar.
 3. Na primeira vez, uma janela mostra quem recebe os dados. Nada é enviado
    antes de você aceitar.
-4. Ações arriscadas, como enviar, excluir ou comprar, abrem uma janela com a
-   ação exata. **Aprovar** executa. **Negar**, Esc, fechar a janela ou 45
-   segundos sem resposta não executam, e a tarefa para.
-5. Para interromper, pressione **Esc duas vezes** ou clique em **Parar**. O que
-   já foi feito não é desfeito.
+4. Ações arriscadas, como enviar, excluir ou comprar, e a tecla Enter em um
+   campo de texto abrem uma janela com a ação exata. **Aprovar** executa.
+   **Negar**, Esc, fechar a janela ou 45 segundos sem resposta não executam, e a
+   tarefa para.
 
 Enquanto **Executar ações** estiver marcado, o topo da janela mostra **MODO
-AÇÕES** e as próximas tarefas também são executadas, cada uma com sua
-autorização. Desmarque para voltar à conversa. Se outro Freefall estiver aberto,
-a ação usa um cérebro próprio, sem precisar fechar nada.
+AÇÕES**, e a voz age onde essa opção indicar. Desmarque para voltar à conversa.
+Se outro Freefall estiver aberto, a ação usa um cérebro próprio, sem precisar
+fechar nada.
 
 As ações usam o modelo configurado no cliente do Freefall, não o escolhido em
-**IA e configurações**. Por isso não executam com Ollama ou LM Studio. O modo de
-voz só conversa: para falar uma ação, dite no campo de texto da janela principal.
-Alguns aplicativos não aceitam entrada em segundo plano, e atalhos com Ctrl, Alt
-ou Win não funcionam nesse modo. O Freefall não age no Windows Terminal nem na
-própria janela dele.
+**IA e configurações**. Por isso não executam com Ollama ou LM Studio. O Freefall
+não age na própria janela dele nem em programas abertos como administrador. Em
+jogos, confira antes as regras sobre automação: alguns punem a conta.
 
 ### Voz local
 

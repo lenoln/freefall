@@ -75,6 +75,32 @@ def test_nobody_speaking_ends_with_no_text():
     assert one_turn(Microphone(silence(9), stay_open=True), answers())[-1] == {"event": "text", "text": ""}
 
 
+def test_a_kept_microphone_waits_through_silence_for_the_next_words():
+    events = []
+    mic = Microphone(silence(30) + tone(1) + silence(1.5), stay_open=True)
+    asyncio.run(dictation.turn(lambda **e: events.append(e), answers("Abra o mapa"), mic, keep=True))
+    assert events[0] == {"event": "listening"} and events[-1] == {"event": "text", "text": "Abra o mapa"}
+    # Digital silence is still a blocked microphone, never an endless wait.
+    events.clear()
+    blocked = Microphone(bytes(9 * RATE * 2), stay_open=True)
+    asyncio.run(dictation.turn(lambda **e: events.append(e), answers(), blocked, keep=True))
+    assert events[-1] == {"event": "error", "code": "muted"}
+
+
+def test_start_keep_reaches_the_turn():
+    async def run():
+        async def commands():
+            yield "start 7 keep\n"
+            await asyncio.sleep(1)
+
+        seen = []
+        mic = Microphone(silence(12) + tone(1) + silence(1.5))
+        await dictation.serve(commands(), seen.append, answers("Abra o mapa"), mic)
+        return seen
+
+    assert asyncio.run(run())[-1] == {"turn": 7, "event": "text", "text": "Abra o mapa"}
+
+
 def test_a_blocked_microphone_is_named():
     assert one_turn(Microphone(bytes(9 * RATE * 2), stay_open=True), answers())[-1] == {
         "event": "error",

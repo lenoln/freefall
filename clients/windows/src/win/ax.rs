@@ -13,21 +13,21 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction};
-use freefall_client_core::privacy::{AxNode, TargetBinding};
+use freefall_client_core::backend::{Accessibility, AxAction, Focus};
+use freefall_client_core::privacy::{self, AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_WindowIsModalPropertyId,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope,
+    TreeScope_Element, TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
+    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId,
+    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
-use windows::core::BSTR;
+use windows::core::{BSTR, Interface};
 
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
@@ -51,6 +51,9 @@ const _: () = {
 /// Bounds of one read, so a huge app cannot stall the session.
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
+/// The focused element is read several times a second, between commands: an
+/// app that does not answer within this many milliseconds has no known focus.
+const FOCUS_TIMEOUT_MS: u32 = 250;
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -74,6 +77,54 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// For `focus` only: its own client with short timeouts, and one cache
+    /// request for a single element and one for a dialog's subtree.
+    focus: Option<FocusReader>,
+}
+
+struct FocusReader {
+    uia: IUIAutomation,
+    one: IUIAutomationCacheRequest,
+    dialog: IUIAutomationCacheRequest,
+}
+
+/// The properties `read` needs, of what `scope` covers.
+fn cache_request(uia: &IUIAutomation, scope: TreeScope) -> Result<IUIAutomationCacheRequest, String> {
+    // SAFETY: calls on this thread's UIA client.
+    unsafe {
+        let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
+        for id in property::CACHED {
+            cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
+        }
+        for id in property::DIALOG {
+            // An older system refuses IsDialog: the others still tell a dialog.
+            let _ = cache.AddProperty(UIA_PROPERTY_ID(id));
+        }
+        cache.SetTreeScope(scope).map_err(err("tree scope"))?;
+        cache
+            .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
+            .map_err(err("tree filter"))?;
+        Ok(cache)
+    }
+}
+
+impl FocusReader {
+    fn new() -> Result<FocusReader, String> {
+        // SAFETY: COM is initialized (MTA) by win::init.
+        let uia: IUIAutomation2 =
+            unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }.map_err(err("CUIAutomation8"))?;
+        // SAFETY: plain setters on the client created above.
+        unsafe {
+            uia.SetConnectionTimeout(FOCUS_TIMEOUT_MS).map_err(err("timeout"))?;
+            uia.SetTransactionTimeout(FOCUS_TIMEOUT_MS).map_err(err("timeout"))?;
+        }
+        let uia: IUIAutomation = uia.cast().map_err(err("IUIAutomation"))?;
+        Ok(FocusReader {
+            one: cache_request(&uia, TreeScope_Element)?,
+            dialog: cache_request(&uia, TreeScope_Subtree)?,
+            uia,
+        })
+    }
 }
 
 impl WinAx {
@@ -82,24 +133,14 @@ impl WinAx {
         unsafe {
             let uia: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
-            let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
-            for id in property::CACHED {
-                cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
-            }
-            for id in property::DIALOG {
-                // An older system refuses IsDialog: the others still tell a dialog.
-                let _ = cache.AddProperty(UIA_PROPERTY_ID(id));
-            }
-            cache.SetTreeScope(TreeScope_Subtree).map_err(err("tree scope"))?;
-            cache
-                .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
-                .map_err(err("tree filter"))?;
+            let cache = cache_request(&uia, TreeScope_Subtree)?;
             Ok(WinAx {
                 background,
                 uia,
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                focus: FocusReader::new().ok(),
             })
         }
     }
@@ -156,6 +197,34 @@ impl WinAx {
             }
             Ok(out)
         }
+    }
+
+    /// One element of a focus read: no value, no children.
+    fn read_one(e: &IUIAutomationElement) -> UiaElement {
+        // SAFETY: cached reads on an element from this thread's UIA client.
+        unsafe {
+            UiaElement {
+                control_type: e.CachedControlType().map(|c| c.0).unwrap_or(0),
+                name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
+                help_text: e.CachedHelpText().map(|s| s.to_string()).unwrap_or_default(),
+                is_password: e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true),
+                process_id: e.CachedProcessId().unwrap_or(0) as u32,
+                class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
+                is_dialog: cached_bool(e, property::IS_DIALOG),
+                is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
+                ..Default::default()
+            }
+        }
+    }
+
+    /// The dialog's title and text. The table of the last read is kept.
+    fn dialog_text(&mut self, dialog: &IUIAutomationElement, app: TargetBinding) -> String {
+        let store = std::mem::take(&mut self.store);
+        let read = self.read(dialog, false, 0);
+        self.store = store;
+        let start = probe::memo_start_time();
+        read.map(|e| privacy::dialog_text(&uia::to_ax(&e, &start), app))
+            .unwrap_or_default()
     }
 
     fn patterns(e: &IUIAutomationElement) -> Patterns {
@@ -283,5 +352,47 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+
+    fn focus(&mut self) -> Option<Focus> {
+        let r = self.focus.as_ref()?;
+        let mut live: Vec<IUIAutomationElement> = Vec::new();
+        // SAFETY: reads through this thread's UIA client; what is gone or
+        // does not answer in time is an error, and so an unknown focus.
+        unsafe {
+            let walker = r.uia.ControlViewWalker().ok()?;
+            live.push(r.uia.GetFocusedElementBuildCache(&r.one).ok()?);
+            while live.len() <= uia::FOCUS_DEPTH
+                && let Ok(up) = walker.GetParentElementBuildCache(live.last()?, &r.one)
+            {
+                live.push(up);
+            }
+        }
+        let chain: Vec<UiaElement> = live.iter().map(Self::read_one).collect();
+        let (role, title, dialog) = uia::focus_of(&chain)?;
+        let pid = chain[0].process_id;
+        if probe::shows_questions(pid) {
+            return None;
+        }
+        let app = TargetBinding {
+            pid,
+            start_time: probe::start_time(pid)?,
+        };
+        let context = match dialog {
+            Some(i) => {
+                let request = r.dialog.clone();
+                // SAFETY: as above. A dialog whose text cannot be read still
+                // counts: the gate must not take the element for a plain one.
+                let whole = unsafe { live[i].BuildUpdatedCache(&request) }.ok()?;
+                self.dialog_text(&whole, app)
+            }
+            None => String::new(),
+        };
+        Some(Focus {
+            app,
+            role: role.to_string(),
+            title,
+            context,
+        })
     }
 }
