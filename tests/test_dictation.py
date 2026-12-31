@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from freefall.audio import dictation, local_speech
+from freefall.audio import dictation, local_speech, sources
 
 RATE = 16_000
 CHUNK = RATE * 30 // 1000
@@ -175,3 +175,45 @@ def test_the_window_looks_for_the_files_the_download_writes():
     # The last file downloaded: once it is there, all of them are.
     assert f'VoiceLastFile = "{list(model.files)[-1]}"' in source
     assert f'VoiceSize = "{round(size / 1e6)} MB"' in source
+
+
+class FakeSoundDevice:
+    """Two Windows host APIs that list the same microphones, as PortAudio does."""
+
+    apis = [{"name": "MME"}, {"name": "Windows WASAPI"}]
+
+    def __init__(self, *names):
+        self.devices = [
+            *({"name": name[:31], "hostapi": 0, "max_input_channels": 1} for name in names),
+            {"name": names[0], "hostapi": 1, "max_input_channels": 0},  # a speaker with the same name
+            *({"name": self.cut(name), "hostapi": 1, "max_input_channels": 1} for name in names),
+        ]
+
+    @staticmethod
+    def cut(name):
+        return name.encode()[:63].decode(errors="ignore")
+
+    def query_devices(self):
+        return self.devices
+
+    def query_hostapis(self, index):
+        return self.apis[index]
+
+    def WasapiSettings(self, auto_convert):
+        return auto_convert
+
+
+def test_the_chosen_microphone_is_found_by_its_windows_name():
+    long = "Microfone (Dispositivo de áudio com um nome realmente muito comprido 2)"
+    sd = FakeSoundDevice("Microfone (HyperX)", "Microfone (2- HyperX)", long)
+    for offset, name in enumerate(["Microfone (HyperX)", "Microfone (2- HyperX)", long]):
+        assert sources.windows_microphone(sd, name) == {"device": 4 + offset, "extra_settings": True}
+    with pytest.raises(sources.MicrophoneMissing):
+        sources.windows_microphone(sd, "Microfone")
+
+
+def test_an_unplugged_microphone_is_reported_and_no_other_one_opens(monkeypatch):
+    sd = FakeSoundDevice("Webcam")
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    monkeypatch.setattr(dictation, "refresh_devices", lambda: None)
+    assert one_turn(lambda: dictation.microphone("Headset"), answers()) == [{"event": "error", "code": "missing"}]

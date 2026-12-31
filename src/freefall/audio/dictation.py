@@ -1,6 +1,6 @@
 """Dictation for a desktop client: listen to the microphone, answer with text.
 
-    python -m freefall.audio.dictation [--model parakeet:v3]
+    python -m freefall.audio.dictation [--model parakeet:v3] [--microphone NAME]
 
 The Windows client Freefall PT keeps one of these running while its voice
 features are in use. The microphone is only open between `start` and the
@@ -15,7 +15,8 @@ stdout, one JSON object per line, each with the turn it belongs to:
     {"event": "listening"}            the microphone is open: speak now
     {"event": "heard"}                the utterance ended, transcribing
     {"event": "text", "text": "..."}  the words; "" when nobody spoke
-    {"event": "error", "code": "..."} model, microphone or muted,
+    {"event": "error", "code": "..."} model, microphone, muted, missing
+                                      (the chosen microphone is not connected)
                                       or runtime (Microsoft's Visual C++ files are missing)
 """
 
@@ -30,7 +31,7 @@ import threading
 from typing import AsyncIterator, Callable
 
 from . import local_speech
-from .sources import mic_chunks
+from .sources import MicrophoneMissing, mic_chunks
 from .utterance import clean_transcript
 from .vad import EnergyVAD, rms_dbfs
 
@@ -52,9 +53,9 @@ def refresh_devices() -> None:
     sd._initialize()
 
 
-def microphone() -> Chunks:
+def microphone(name: str = "") -> Chunks:
     refresh_devices()
-    return mic_chunks(local_speech.RATE)
+    return mic_chunks(local_speech.RATE, microphone=name)
 
 
 class Unusable(Exception):
@@ -115,6 +116,8 @@ async def turn(emit: Emit, transcribe, open_microphone: Callable[[], Chunks], ke
     except Unusable as exc:
         print(exc, file=sys.stderr, flush=True)
         emit(event="error", code=exc.code)
+    except MicrophoneMissing:
+        emit(event="error", code="missing")
     except Exception as exc:  # PortAudio raises its own types; the client needs an answer to every turn
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         emit(event="error", code="microphone")
@@ -169,11 +172,12 @@ def write(event: dict) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m freefall.audio.dictation")
     parser.add_argument("--model", default=local_speech.DEFAULT, choices=list(local_speech.MODELS))
+    parser.add_argument("--microphone", default="", help="device name; empty: the system default")
     args = parser.parse_args(argv)
     # Loads while the user starts to speak, so the first answer does not wait for it.
     local_speech.preload(args.model)
     engine = local_speech.LocalTranscription(args.model)
-    asyncio.run(serve(stdin_lines(), write, engine.transcribe, microphone))
+    asyncio.run(serve(stdin_lines(), write, engine.transcribe, lambda: microphone(args.microphone)))
     return 0
 
 

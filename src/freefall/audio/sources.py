@@ -95,8 +95,30 @@ async def wav_chunks(
         yield pcm[i : i + step], rate
 
 
-async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterator[tuple[bytes, int]]:
-    """Live microphone via sounddevice (pip install 'freefall[voice]')."""
+class MicrophoneMissing(RuntimeError):
+    """The chosen microphone is not connected."""
+
+
+def windows_microphone(sd, name: str) -> dict:
+    """The stream options for the microphone Windows shows as `name`.
+
+    Only WASAPI devices carry the full name (MME cuts it at 31 characters), and
+    PortAudio cuts those at 63 bytes. auto_convert: WASAPI resamples to our rate."""
+    full = name.encode()
+    for index, device in enumerate(sd.query_devices()):
+        if device["max_input_channels"] < 1 or sd.query_hostapis(device["hostapi"])["name"] != "Windows WASAPI":
+            continue
+        listed = device["name"].encode()
+        if listed == full or (60 <= len(listed) <= 63 and full.startswith(listed)):
+            return {"device": index, "extra_settings": sd.WasapiSettings(auto_convert=True)}
+    raise MicrophoneMissing(name)
+
+
+async def mic_chunks(
+    rate: int = 16000, chunk_ms: int = CHUNK_MS, microphone: str = ""
+) -> AsyncIterator[tuple[bytes, int]]:
+    """Live microphone via sounddevice (pip install 'freefall[voice]').
+    `microphone`: a device name of Windows; empty means the system default."""
     try:
         import sounddevice as sd
     except ImportError as exc:  # pragma: no cover - optional
@@ -108,6 +130,7 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
         loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
 
     blocksize = rate * chunk_ms // 1000
-    with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
+    chosen = windows_microphone(sd, microphone) if microphone else {}
+    with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb, **chosen):
         while True:
             yield await q.get(), rate
